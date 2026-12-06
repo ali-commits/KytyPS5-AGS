@@ -389,7 +389,7 @@ QString FieldScope(const QJsonObject& f) {
 
 bool CoveredByStandard(const QString& key) {
 	return key == QLatin1String("screen_resolution") || key == QLatin1String("vblank_frequency") ||
-	       key == QLatin1String("stream_aspect_mode") || key == QLatin1String("console_language") ||
+	       key == QLatin1String("console_language") ||
 	       key == QLatin1String("user_name") ||
 	       key == QLatin1String("fullscreen_enabled") || key == QLatin1String("hide_cursor_enabled") ||
 	       key == QLatin1String("hdr_enabled");
