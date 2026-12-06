@@ -76,11 +76,10 @@ Reply Adapter::Hello(const QJsonObject& /*params*/) const {
 	return Reply::Success({
 	    {"protocol", 1},
 	    {"version", QStringLiteral(KYTY_AGS_ADAPTER_VERSION)},
-	    {"capabilities", QJsonArray {"library", "settings", "actions", "native_frames", "metrics"}},
+	    {"capabilities", QJsonArray {"library", "settings", "actions", "metrics"}},
 	    {"standard",
 		 QJsonObject {{"resolution", honoured},
 		              {"fps_limit", honoured},
-		              {"aspect", honoured},
 		              {"language", honoured},
 		              {"player_name", honoured},
 		              {"fullscreen", honoured},

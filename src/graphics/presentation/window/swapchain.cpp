@@ -19,17 +19,12 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/lowLatency.h"
 #include "graphics/presentation/window/windowInternal.h"
-#include "libs/controller.h"
-#include "streaming/captureOptions.h"
-#include "streaming/exporter.h"
 #include "streaming/metricsSource.h"
 #include "streaming/sessionEnv.h"
 #include "streaming/transport.h"
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -342,245 +337,19 @@ private:
 
 static bool PresentUnlocked();
 
-// Optional producer is independent of swapchain acquisition and its physical extent.
-class NativeStreamExport final {
-public:
-	NativeStreamExport(GraphicContext& graphics, CommandScheduler& scheduler, const char* socket,
-	                   bool stream_only, bool metrics_fallback)
-	    : m_graphics(graphics), m_scheduler(scheduler), m_stream_only(stream_only),
-	      m_metrics_fallback(metrics_fallback) {
-		const auto dimension = [](const char* name) -> uint32_t {
-			const char* value = std::getenv(name);
-			if (value == nullptr || *value == '\0') return 0;
-			uint32_t   n      = 0;
-			const auto parsed = std::from_chars(value, value + std::strlen(value), n);
-			return parsed.ec == std::errc() && *parsed.ptr == '\0' && n >= 1 && n <= 4096
-			           ? n
-			           : UINT32_MAX;
-		};
-		m_width        = dimension("KYTY_STREAM_WIDTH");
-		m_height       = dimension("KYTY_STREAM_HEIGHT");
-		const auto fps = dimension("KYTY_STREAM_FPS");
-		if (m_width == UINT32_MAX || m_height == UINT32_MAX || (m_width == 0) != (m_height == 0) ||
-		    !Streaming::IsCaptureFrameRateSupported(fps)) {
-			if (stream_only) EXIT("Streaming-only: invalid capture dimensions/FPS\n");
-			LOGF("Streaming disabled: invalid capture dimensions/FPS\n");
-			return;
-		}
-		if (stream_only) {
-			m_system_overlay = std::make_unique<SystemOverlay>(graphics);
-			SetSystemOverlayRemoteInputEnabled(true);
-		}
-		m_interval = std::chrono::nanoseconds(1000000000 / (fps == 0 ? 60 : fps));
-		if (const char* aspect = std::getenv("KYTY_STREAM_ASPECT");
-		    aspect != nullptr && *aspect != '\0') {
-			m_aspect = Streaming::ParseAspectMode(aspect);
-		}
-		m_transport = std::make_unique<Streaming::Transport>(
-		    socket,
-		    [stream_only](const Streaming::Input* input) {
-			    const bool connected = input != nullptr && input->connected;
-			    const auto buttons   = input != nullptr ? input->buttons : 0;
-			    const auto axes =
-			        input != nullptr ? input->axes : std::array<int, 6> {128, 128, 128, 128, 0, 0};
-			    if (stream_only)
-				    SetRemoteSystemOverlayInput(connected, buttons, axes);
-			    else
-				    Libs::Controller::SetRemoteInput(connected, buttons, axes);
-		    },
-		    [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); },
-		    [](const Streaming::Motion* motion) { Libs::Controller::SetRemoteMotion(motion); },
-		    Streaming::MakeEmulatorMetricsHooks());
-	}
-	// False when the transport could not be created (bad capture dimensions or FPS): the caller
-	// then falls back to a metrics-only connection.
-	bool HasTransport() const { return m_transport != nullptr; }
-	~NativeStreamExport() {
-		m_transport.reset();
-		if (m_stream_only) SetSystemOverlayRemoteInputEnabled(false);
-		m_scheduler.Wait(m_last_tick);
-	}
-	bool Capture(const std::array<Presenter::Layer, 2>& layers) {
-		if (m_transport == nullptr || m_metrics_only) return false;
-		// No PQ-to-SDR conversion exists in the native capture protocol. HDR is never
-		// advertised while exporting; reject games that force a PQ source regardless.
-		if (std::ranges::any_of(layers, [](const auto& layer) {
-			    return layer.frame != nullptr && layer.frame->hdr;
-		    })) {
-			static std::atomic_flag warned = ATOMIC_FLAG_INIT;
-			if (!warned.test_and_set(std::memory_order_relaxed))
-				LOGF("Streaming: forced HDR/PQ source cannot be exported through the SDR capture "
-				     "pool\n");
-			return false;
-		}
-		if (layers[0].frame == nullptr && layers[1].frame == nullptr && !m_stream_only)
-			return false;
-		const auto generation = m_transport->Generation();
-		if (generation == 0) return false;
-		const auto*    source = layers[0].frame != nullptr ? layers[0].frame : layers[1].frame;
-		const uint32_t width  = m_width != 0        ? m_width
-		                        : source != nullptr ? source->image.extent.width
-		                                            : m_graphics.screen_width;
-		const uint32_t height = m_height != 0       ? m_height
-		                        : source != nullptr ? source->image.extent.height
-		                                            : m_graphics.screen_height;
-		if (m_pool != nullptr && m_generation == generation &&
-		    (m_pool->Descriptor().width != width || m_pool->Descriptor().height != height)) {
-			m_transport->Reconnect();
-			return false;
-		}
-		if (m_generation != generation) {
-			// Retain at most two old pools plus the active pool across peer loss.
-			if (m_pool != nullptr && m_retired.size() >= 2) {
-				LOGF("Streaming disabled: retired GPU pool limit reached after peer loss/resize\n");
-				m_transport.reset();
-				return false;
-			}
-			if (m_pool != nullptr) m_retired.push_back(std::move(m_pool));
-			std::string error;
-			m_pool = Streaming::GpuPool::Create(m_graphics.physical_device, m_graphics.device,
-			                                    m_graphics.queue_family, width, height, ++m_epoch,
-			                                    error, m_aspect);
-			if (m_pool == nullptr) {
-				if (m_metrics_fallback) {
-					// AGS: keep the connection for metrics; the host is told there are no frames.
-					LOGF("Streaming frames disabled (metrics only): %s\n", error.c_str());
-					m_metrics_only = true;
-					m_transport->SetMetricsOnly();
-					return false;
-				}
-				LOGF("Streaming disabled: %s\n", error.c_str());
-				m_transport.reset();
-				return false;
-			}
-			m_generation = generation;
-			m_ring       = std::make_shared<Streaming::LeaseRing>(m_epoch);
-			m_transport->SetPool(m_pool->Descriptor(), m_pool->Fds(), m_ring, generation);
-			LOGF("Streaming GPU pool: %ux%u pitch=%u epoch=%llu UUID=%s\n", width, height,
-			     m_pool->Descriptor().stride, static_cast<unsigned long long>(m_epoch),
-			     m_pool->Descriptor().gpu_uuid.c_str());
-		}
-		if (!m_transport->Attached()) return false;
-		const auto now = std::chrono::steady_clock::now();
-		if (now - m_last_capture < m_interval) return false;
-		const auto lease = m_ring->TryAcquire();
-		if (!lease) {
-			m_transport->Drop();
-			return false;
-		}
-		m_last_capture = now;
-		Streaming::GpuPool::OverlayRecorder draw_overlay;
-		if (m_system_overlay != nullptr && GetSystemOverlayVisualState().active) {
-			// ImGui owns transient vertex/index/texture uploads. Finish the previous use before
-			// preparing the next frame; there is exactly one target and RenderDrawData per frame.
-			m_scheduler.Wait(m_last_tick);
-			if (m_system_overlay->PrepareFrame({width, height}, Streaming::GpuPool::CompositeFormat,
-			                                   3)) {
-				draw_overlay = [this](auto command, auto target) {
-					m_system_overlay->Record(command, target);
-				};
-			}
-		}
-		std::optional<RenderLockGuard> render_lock;
-		if (!PresentUnlocked()) render_lock.emplace(m_scheduler.Context().GetMutex());
-		auto& wrapper = m_scheduler.BeginCommand();
-		wrapper.EndRendering();
-		const auto                             command = wrapper.Handle();
-		std::array<Streaming::CaptureLayer, 2> capture {};
-		for (size_t bus = 0; bus < layers.size(); bus++) {
-			if (auto* frame = layers[bus].frame; frame != nullptr) {
-				if (bus == 0)
-					frame->Transit(command, vk::ImageLayout::eTransferSrcOptimal,
-					               vk::AccessFlagBits2::eTransferRead);
-				else {
-					frame->Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal,
-					               vk::AccessFlagBits2::eShaderRead);
-					if (frame->view == nullptr) {
-						vk::ImageViewCreateInfo view {};
-						view.image            = frame->image.image;
-						view.viewType         = vk::ImageViewType::e2D;
-						view.format           = frame->image.format;
-						view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-						RequireVulkanSuccess(
-						    m_graphics.device.createImageView(&view, nullptr, &frame->view),
-						    "create streaming source view");
-					}
-				}
-				capture[bus] = {frame->image.image,
-				                frame->view,
-				                {frame->image.extent.width, frame->image.extent.height},
-				                layers[bus].premultiplied_alpha};
-			}
-		}
-		m_pool->Record(command, *lease, capture[0], capture[1], draw_overlay);
-		SubmitInfo submit;
-		if (lease->recycled)
-			submit.AddWait(m_pool->Done(lease->slot), 0, vk::PipelineStageFlagBits::eTransfer);
-		submit.AddSignal(m_pool->Ready(lease->slot), 0);
-		const auto tick = m_scheduler.Submit(submit, true);
-		m_last_tick     = tick;
-		for (const auto& layer: layers)
-			if (layer.frame != nullptr) layer.frame->present_tick = tick;
-		m_transport->Publish(
-		    {*lease, tick,
-		     static_cast<uint64_t>(
-		         std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch())
-		             .count())});
-		return true;
-	}
-
-private:
-	GraphicContext&                                  m_graphics;
-	CommandScheduler&                                m_scheduler;
-	std::unique_ptr<Streaming::GpuPool>              m_pool;
-	std::vector<std::unique_ptr<Streaming::GpuPool>> m_retired;
-	std::shared_ptr<Streaming::LeaseRing>            m_ring;
-	std::unique_ptr<Streaming::Transport>            m_transport;
-	std::unique_ptr<SystemOverlay>                   m_system_overlay;
-	bool                                             m_stream_only = false, m_metrics_only = false;
-	bool                                             m_metrics_fallback = false;
-	uint64_t                                         m_generation = 0, m_epoch = 0, m_last_tick = 0;
-	uint32_t                                         m_width = 0, m_height = 0;
-	Streaming::AspectMode                            m_aspect = Streaming::AspectMode::Fit;
-	std::chrono::nanoseconds                         m_interval {};
-	std::chrono::steady_clock::time_point            m_last_capture {};
-};
-
 struct Presenter::Impl {
 	explicit Impl(WindowContext& owner)
 	    : renderer(*owner.render_context), window(owner), swapchain(owner),
 	      present_scheduler(renderer, owner.graphic_ctx, CommandScheduler::Role::Presenter),
 	      frames(owner, present_scheduler) {
 		EXIT_IF(owner.render_context == nullptr);
-		if (!owner.stream_only) swapchain.Create();
+		swapchain.Create();
 		const uint32_t image_count = swapchain.ImageCount() > 0 ? swapchain.ImageCount() : 3;
-		frames.Initialize(image_count, owner.stream_only ? Streaming::GpuPool::CompositeFormat
-		                                                 : swapchain.Format());
+		frames.Initialize(image_count, swapchain.Format());
 #if defined(__linux__)
-		if (owner.stream_only && !owner.graphic_ctx.streaming_external_enabled) {
-			EXIT("Streaming-only: Vulkan external-memory streaming is unavailable\n");
-		}
-		if (const auto choice = Streaming::SessionSocketFromEnvironment(); choice.path != nullptr) {
-			const char* socket          = choice.path;
-			const bool  metrics_only_ok = Streaming::MetricsOnlyAllowed(choice.source);
-			if (owner.graphic_ctx.streaming_external_enabled &&
-			    Streaming::FramesRequested(std::getenv("KYTY_STREAM_FRAMES"), owner.stream_only,
-			                               choice.source)) {
-				stream_export = std::make_unique<NativeStreamExport>(
-				    owner.graphic_ctx, present_scheduler, socket, owner.stream_only,
-				    metrics_only_ok);
-			}
-			if (metrics_only_ok && (stream_export == nullptr || !stream_export->HasTransport())) {
-				// No frame pool is possible (Gamescope capture, or Vulkan external memory is
-				// missing): still connect so the client gets metrics. Never for the legacy
-				// socket, whose host rejects a connection without a pool.
-				stream_export.reset();
-				metrics_only = std::make_unique<Streaming::Transport>(
-				    socket, [](const Streaming::Input*) {}, [](uint64_t) { return true; },
-				    Streaming::Transport::MotionSink {}, Streaming::MakeEmulatorMetricsHooks(),
-				    true);
-				LOGF("Session socket: metrics-only connection (no frame pool)\n");
-			}
+		if (const char* socket = Streaming::SessionSocket(); socket != nullptr) {
+			session = std::make_unique<Streaming::Transport>(socket,
+			                                                 Streaming::MakeEmulatorMetricsHooks());
 		}
 #endif
 	}
@@ -617,16 +386,15 @@ struct Presenter::Impl {
 	}
 	void Present();
 
-	RenderContext&                      renderer;
-	WindowContext&                      window;
-	Swapchain                           swapchain;
-	CommandScheduler                    present_scheduler;
-	FramePool                           frames;
-	std::unique_ptr<NativeStreamExport> stream_export;
-	std::unique_ptr<Streaming::Transport> metrics_only;
-	Common::Mutex                       present_mutex;
-	std::array<Layer, 2>                layers {};
-	std::atomic<uint64_t>               presented_overlay_revision {0};
+	RenderContext&                       renderer;
+	WindowContext&                       window;
+	Swapchain                            swapchain;
+	CommandScheduler                     present_scheduler;
+	FramePool                            frames;
+	std::unique_ptr<Streaming::Transport> session;
+	Common::Mutex                        present_mutex;
+	std::array<Layer, 2>                 layers {};
+	std::atomic<uint64_t>                presented_overlay_revision {0};
 };
 
 /// Creates the Vulkan swapchain for the current window surface.
@@ -1576,9 +1344,7 @@ bool Presenter::IsGuestPaused() const noexcept {
 }
 
 bool Presenter::IsHdrSupported() const noexcept {
-	// The native export protocol and GPU pool carry SDR only. Do not advertise HDR
-	// while a streaming exporter is installed, including local-window capture.
-	return m_impl->stream_export == nullptr && m_impl->swapchain.IsHdrSupported();
+	return m_impl->swapchain.IsHdrSupported();
 }
 
 bool Presenter::NeedsSystemOverlayRefresh() const noexcept {
@@ -1626,13 +1392,6 @@ void Presenter::Impl::Present() {
 	KYTY_PROFILER_FUNCTION();
 
 	const auto overlay_visual = GetSystemOverlayVisualState();
-	const bool exported       = stream_export != nullptr && stream_export->Capture(layers);
-	if (window.stream_only) {
-		// A throttled/dropped frame must retry the final redraw that removes a closed dialog.
-		if (exported)
-			presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
-		return;
-	}
 	// Blank flips retain the current color space; real main-bus frames select it.
 	const auto* main_frame = layers[0].frame;
 	const bool  hdr_changed =

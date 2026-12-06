@@ -69,7 +69,7 @@ struct WindowContext {
 	[[nodiscard]] static vk::PhysicalDeviceVulkan12Features RequiredVulkan12Features() noexcept;
 	[[nodiscard]] static vk::PhysicalDeviceVulkan13Features RequiredVulkan13Features() noexcept;
 	[[nodiscard]] static uint32_t InitialWindowFlags(bool fullscreen,
-	                                                 bool stream_only = false) noexcept;
+	                                                 bool preparing = false) noexcept;
 	void                                                    CreateVulkan();
 	void                                                    RecreateSurface();
 	void                                                    RefreshSurfaceCapabilities();
@@ -79,6 +79,9 @@ struct WindowContext {
 	/// Sets `minimized = false` on a positive size; sets `minimized = true` and returns early on a
 	/// nonpositive one.
 	void Resize(int width, int height);
+	/// Queries the current drawable size via SDL and calls Resize() to clear `minimized`.
+	/// Does nothing when the window is still minimised or the reported size is non-positive.
+	void RefreshSizeFromWindow();
 	/// Dispatches a single SDL window event and keeps `minimized` up to date.
 	void ProcessWindowEvent(const SDL_WindowEvent& event);
 	void ProcessDisplayEvent(const SDL_DisplayEvent& event);
@@ -93,14 +96,8 @@ struct WindowContext {
 	std::unique_ptr<Presenter>     presenter;
 	WindowLoopState                loop;
 	std::atomic_bool               minimized     = false;
-	bool                           stream_only   = false;
 
 	Common::Mutex mutex;
-
-private:
-	/// Queries the current drawable size via SDL and calls Resize() to clear `minimized`.
-	/// Does nothing when the window is still minimised or the reported size is non-positive.
-	void RefreshSizeFromWindow();
 };
 
 } // namespace Libs::Graphics

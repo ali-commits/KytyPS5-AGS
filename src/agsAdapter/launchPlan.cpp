@@ -35,7 +35,6 @@ constexpr std::array<const char*, 30> LANGUAGE_TAGS = {
 
 constexpr int MIN_DIMENSION   = 64;
 constexpr int MAX_DIMENSION   = 8192;
-constexpr int MAX_STREAM_EDGE = 4096; // KYTY_STREAM_WIDTH/HEIGHT (swapchain.cpp)
 
 int EvenClamp(int n, int max) {
 	return std::clamp(n, MIN_DIMENSION, max) & ~1;
@@ -111,14 +110,6 @@ QString LanguageTag(int index) {
 			   : QString {};
 }
 
-int NearestCaptureFps(int fps) {
-	int best = 30;
-	for (const int rate: {30, 60, 90, 120}) {
-		if (std::abs(rate - fps) < std::abs(best - fps)) best = rate;
-	}
-	return best;
-}
-
 bool IsReservedEnvName(const QString& name) {
 	static const QStringList reserved = {QStringLiteral("DISPLAY"),
 	                                     QStringLiteral("WAYLAND_DISPLAY"),
@@ -164,7 +155,6 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 		no_cheats = true;
 	}
 	const auto standard = params[QStringLiteral("standard")].toObject();
-	const bool native   = params[QStringLiteral("capture")].toString() == QLatin1String("native");
 
 	Configuration info;
 	info.CopyGameInfoFrom(*game.info);
@@ -193,19 +183,14 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 	width  = EvenClamp(width, MAX_DIMENSION);
 	height = EvenClamp(height, MAX_DIMENSION);
 
-	// fps_limit: the nearest rate the emulator can export for native capture, else 30..360.
+	// fps_limit: 30..360, with the game setting as the default.
 	int fps = info.vblank_frequency;
 	if (const auto v = standard[QStringLiteral("fps_limit")]; v.isDouble()) {
 		fps = static_cast<int>(std::lround(v.toDouble()));
 	}
-	fps                   = native ? NearestCaptureFps(fps) : std::clamp(fps, 30, 360);
+	fps                   = std::clamp(fps, 30, 360);
 	info.vblank_frequency = fps;
 
-	if (const auto aspect = standard[QStringLiteral("aspect")].toString();
-	    aspect == QLatin1String("fit") || aspect == QLatin1String("fill") ||
-	    aspect == QLatin1String("stretch")) {
-		info.stream_aspect_mode = aspect;
-	}
 	if (const auto index = LanguageIndex(standard[QStringLiteral("language")].toString());
 	    index >= 0) {
 		info.console_language = index;
@@ -215,9 +200,18 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 	    !name.isEmpty()) {
 		info.user_name = name;
 	}
-	// fullscreen, hide_cursor, hdr: bool; the game's own setting when absent or not a bool.
-	if (const auto v = standard[QStringLiteral("fullscreen")]; v.isBool()) info.fullscreen_enabled = v.toBool();
-	if (const auto v = standard[QStringLiteral("hide_cursor")]; v.isBool()) info.hide_cursor_enabled = v.toBool();
+	// A streamed game fills the nested display. Local play follows the fullscreen preference.
+	if (params[QStringLiteral("play")].toString() == QLatin1String("stream")) {
+		info.fullscreen_enabled = true;
+	} else if (const auto fullscreen = standard[QStringLiteral("fullscreen")]; fullscreen.isBool()) {
+		info.fullscreen_enabled = fullscreen.toBool();
+	}
+	const auto hide_cursor = standard.value(QStringLiteral("display.hide_cursor"));
+	if (hide_cursor.isBool()) {
+		info.hide_cursor_enabled = hide_cursor.toBool();
+	} else if (const auto legacy = standard.value(QStringLiteral("hide_cursor")); legacy.isBool()) {
+		info.hide_cursor_enabled = legacy.toBool();
+	}
 	if (const auto v = standard[QStringLiteral("hdr")]; v.isBool()) info.hdr_enabled = v.toBool();
 	info.perf_overlay_enabled = false; // AGS draws the overlay (STANDARD.md section 8.2)
 
@@ -246,23 +240,11 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 	}
 
 	auto env = PresetEnv(adapter_dir);
-	if (native) {
-		// The capture size keeps the render aspect within the exporter's 4096 limit.
-		const double scale =
-		    std::min(1.0, static_cast<double>(MAX_STREAM_EDGE) / std::max(width, height));
-		env.insert(QStringLiteral("KYTY_STREAM_ONLY"), QStringLiteral("1"));
-		env.insert(QStringLiteral("KYTY_STREAM_WIDTH"),
-		           QString::number(static_cast<int>(width * scale) & ~1));
-		env.insert(QStringLiteral("KYTY_STREAM_HEIGHT"),
-		           QString::number(static_cast<int>(height * scale) & ~1));
-		env.insert(QStringLiteral("KYTY_STREAM_FPS"), QString::number(fps));
-	} else {
-		// Gamescope captures the frames: the emulator connects for metrics only.
-		for (const auto& key: env.keys()) {
-			if (key.startsWith(QLatin1String("KYTY_STREAM_"))) env.remove(key);
-		}
-		env.insert(QStringLiteral("KYTY_STREAM_FRAMES"), QStringLiteral("0"));
-	}
+	// Older presets may contain exporter options or request a hidden shader preparation run.
+	for (const auto* key: {"KYTY_STREAM_SOCKET", "KYTY_STREAM_ONLY", "KYTY_STREAM_WIDTH",
+	                       "KYTY_STREAM_HEIGHT", "KYTY_STREAM_FPS", "KYTY_STREAM_FRAMES",
+	                       "KYTY_STREAM_ASPECT", "KYTY_PIPELINE_LIST_PREPARE"})
+		env.remove(QLatin1String(key));
 	for (const auto& key: env.keys()) {
 		if (!IsReservedEnvName(key)) continue;
 		fprintf(stderr, "kyty-ags-adapter: not passing reserved environment name %s\n",
@@ -282,7 +264,6 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 
 	applied.insert(QStringLiteral("resolution"), QStringLiteral("%1x%2").arg(width).arg(height));
 	applied.insert(QStringLiteral("fps_limit"), fps);
-	applied.insert(QStringLiteral("aspect"), info.stream_aspect_mode);
 	applied.insert(QStringLiteral("language"), LanguageTag(info.console_language));
 	applied.insert(QStringLiteral("player_name"), info.user_name);
 	applied.insert(QStringLiteral("controller"), QStringLiteral("dualsense"));
@@ -294,7 +275,7 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 	                       {"env", env},
 	                       {"cwd", runtime_root},
 	                       {"writable", QJsonArray {runtime_root}},
-	                       {"native_frames", native},
+	                       {"native_frames", false},
 	                       {"controllers", controllers},
 	                       {"applied", applied}});
 }

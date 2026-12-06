@@ -849,8 +849,7 @@ static void WindowCreate(WindowContext& context) {
 		SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, "1");
 	}
 #endif
-	// A streamed game's window is hidden and never focused, and SDL drops controller input
-	// for an unfocused app by default. The tunnelled DualSense is an SDL pad, so keep its input.
+	// Keep the AGS virtual controller active while the game window gains or loses focus.
 	const char* const session_socket = Streaming::SessionSocket();
 	if (session_socket != nullptr) {
 		SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -861,16 +860,11 @@ static void WindowCreate(WindowContext& context) {
 
 	LOGF("WindowCreate(): width = %d, height = %d\n", width, height);
 
-#if defined(__linux__)
-	context.stream_only = StreamOnlyRequested(std::getenv("KYTY_STREAM_ONLY"), session_socket);
-#endif
 	const char* prepare_setting = std::getenv("KYTY_PIPELINE_LIST_PREPARE");
 	const bool  preparing =
 	    prepare_setting != nullptr && std::strtoull(prepare_setting, nullptr, 10) != 0;
-	uint32_t window_flags = WindowContext::InitialWindowFlags(Config::FullscreenEnabled(),
-	                                                          context.stream_only || preparing);
+	uint32_t window_flags = WindowContext::InitialWindowFlags(Config::FullscreenEnabled(), preparing);
 	if (preparing) LOGF("Shader preparation: hidden compiler window\n");
-	if (context.stream_only) LOGF("Streaming-only: hidden window; local presentation disabled\n");
 #if defined(__APPLE__)
 	// SDL loads Vulkan while creating a Vulkan window, so select the bundled
 	// MoltenVK loader before calling SDL_CreateWindow. Keep an explicit user
@@ -903,14 +897,15 @@ static void WindowCreate(WindowContext& context) {
 	}
 
 	SDL_SetWindowPosition(context.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+	if (!preparing) context.RefreshSizeFromWindow();
 	HostInputInit(context.window);
 	InitializeSystemOverlayInput(context.window);
 	context.UpdateIcon();
 }
 
-uint32_t WindowContext::InitialWindowFlags(bool fullscreen, bool stream_only) noexcept {
+uint32_t WindowContext::InitialWindowFlags(bool fullscreen, bool preparing) noexcept {
 	auto flags = static_cast<uint32_t>(SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
-	if (stream_only) {
+	if (preparing) {
 		flags |= static_cast<uint32_t>(SDL_WINDOW_HIDDEN);
 	} else if (fullscreen) {
 		flags |= static_cast<uint32_t>(SDL_WINDOW_FULLSCREEN);

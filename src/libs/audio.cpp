@@ -14,8 +14,6 @@
 #include "libs/dualSenseHaptics.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
-#include "streaming/controllerAudio.h"
-#include "streaming/feedback.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -354,7 +352,6 @@ private:
 	struct PortOut {
 		bool        used                  = false;
 		uint64_t    controller_generation = 0;
-		bool        remote_routed         = false;
 		int         type                  = 0;
 		uint32_t    samples_num           = 0;
 		uint32_t    freq                  = 0;
@@ -522,11 +519,7 @@ void Shutdown() {
 }
 
 Audio::~Audio() {
-	Streaming::ControllerAudio::Disable();
 	for (auto& port: m_out_ports) {
-		if (port.controller_generation)
-			Streaming::ControllerAudio::ClosePort(static_cast<uint32_t>(&port - m_out_ports),
-			                                      port.controller_generation);
 		CloseSdlDevice(&port);
 	}
 	for (auto& port: m_in_ports) {
@@ -1085,11 +1078,6 @@ Audio::Id Audio::AudioOutOpen(int type, uint32_t samples_num, uint32_t freq, For
 				port.haptics =
 				    Controller::DualSenseHaptics::Open(freq, type == AUDIO_OUT_PORT_TYPE_PADSPK);
 				port.controller_generation = ++g_controller_port_generation;
-				Streaming::ControllerAudio::OpenPort(id, port.controller_generation,
-				                                     type == AUDIO_OUT_PORT_TYPE_PADSPK
-				                                         ? ::ControllerAudio::Kind::Speaker
-				                                         : ::ControllerAudio::Kind::Actuator,
-				                                     freq);
 			}
 
 			Diag::Print("output port %d open: %s, %u frames, %u Hz, %s (%d ch); main output %s, "
@@ -1124,8 +1112,6 @@ bool Audio::AudioOutClose(Id handle) {
 			            static_cast<unsigned long long>(port.trace.total_low),
 			            static_cast<unsigned long long>(port.trace.total_short));
 		}
-		if (port.controller_generation)
-			Streaming::ControllerAudio::ClosePort(handle.GetId(), port.controller_generation);
 		CloseSdlDevice(&port);
 		port = {};
 
@@ -1292,56 +1278,9 @@ uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking
 		        ? Controller::GetSettingScale(Controller::Setting::VibrationIntensity)
 		        : 1.0f;
 
-		const bool controller_port =
-		    port.type == AUDIO_OUT_PORT_TYPE_VIBRATION || port.type == AUDIO_OUT_PORT_TYPE_PADSPK;
-		const bool remote =
-		    controller_port &&
-		    (params[i].data == nullptr
-		         ? Streaming::ControllerAudio::Ready()
-		         : Streaming::ControllerAudio::Publish(
-		               params[i].handle.GetId(), port.controller_generation,
-		               port.type == AUDIO_OUT_PORT_TYPE_PADSPK ? ::ControllerAudio::Kind::Speaker
-		                                                       : ::ControllerAudio::Kind::Actuator,
-		               {params[i].data, port.samples_num, static_cast<uint32_t>(port.channels_num),
-		                port.freq, FormatIsFloat(port.format), port.volume, gain,
-		                params[i].gains}));
-		if (remote && !port.remote_routed) {
-			Controller::DualSenseHaptics::Close(port.haptics);
-			port.haptics = nullptr;
-			if (port.stream != nullptr) SDL_ClearAudioStream(port.stream);
-		}
-		if (!remote && port.remote_routed) {
-			port.haptics = Controller::DualSenseHaptics::Open(
-			    port.freq, port.type == AUDIO_OUT_PORT_TYPE_PADSPK);
-		}
-		port.remote_routed = remote;
-
-		if (port.type == AUDIO_OUT_PORT_TYPE_VIBRATION && !remote && params[i].data != nullptr &&
-		    Streaming::feedback_enabled.load(std::memory_order_relaxed)) {
-			float peak[2] {};
-			for (uint32_t frame = 0; frame < std::min(port.samples_num, 8192U); frame++) {
-				for (uint32_t channel = 0; channel < 2; channel++) {
-					const auto   source = port.channels_num == 1 ? 0U : channel;
-					const size_t index  = size_t(frame) * port.channels_num + source;
-					float        value =
-					    FormatIsFloat(port.format)
-					        ? static_cast<const float*>(params[i].data)[index]
-					        : static_cast<const int16_t*>(params[i].data)[index] / 32768.0f;
-					value *= gain * port.volume[source] / 32768.0f *
-					         (params[i].gains != nullptr ? params[i].gains[source] : 1.0f);
-					if (std::isfinite(value))
-						peak[channel] = std::max(peak[channel], std::fabs(value));
-				}
-			}
-			Streaming::PublishRumble(
-			    static_cast<uint16_t>(std::clamp(peak[0] * 2, 0.0f, 1.0f) * 65535),
-			    static_cast<uint16_t>(std::clamp(peak[1] * 2, 0.0f, 1.0f) * 65535), 100);
-		}
-
-		uint64_t controller_queued_us      = remote ? 1 : 0;
-		bool     controller_uses_bluetooth = remote;
-		if (remote) paced[i] = true;
-		if (!remote && port.haptics != nullptr) {
+		uint64_t controller_queued_us = 0;
+		bool controller_uses_bluetooth = false;
+		if (port.haptics != nullptr) {
 			// Keep the stream alive against close and volume changes.
 			Common::LockGuard lock(m_mutex);
 			controller_queued_us = Controller::DualSenseHaptics::Queue(
