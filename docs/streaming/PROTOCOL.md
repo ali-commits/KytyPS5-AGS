@@ -1,6 +1,6 @@
 # Local Frame Feed Protocol v1
 
-> Historical wire specification. AGS decision 0134 replaced the frame feed with
+> Historical wire specification. AGS decision 0136 replaced the frame feed with
 > Streamscope window capture. See [AGS session](../AGS_SESSION.md) for KytyPS5's current
 > session handshake.
 
