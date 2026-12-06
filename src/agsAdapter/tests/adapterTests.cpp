@@ -266,7 +266,7 @@ void TestHello(Session& s) {
 	EXPECT(hello["version"].toString() == QStringLiteral(KYTY_AGS_ADAPTER_VERSION));
 	EXPECT(Strings(hello["roles"]) == QStringList({"emulator"}));
 	EXPECT(Strings(hello["features"]) ==
-	       QStringList({"library", "page", "values", "actions", "native_frames", "metrics"}));
+	       QStringList({"library", "page", "values", "actions", "metrics"}));
 	EXPECT(!hello.contains("capabilities") && !hello.contains("standard"));
 	const auto controller = hello["controllers"].toArray().at(0).toObject();
 	EXPECT(controller["kind"].toString() == "dualsense");
@@ -698,6 +698,16 @@ void TestValues(Session& s, const Fixture& f, const QString& id) {
 }
 
 void TestLaunch(Session& s, const Fixture& f, const QString& id) {
+	const QStringList retired_env = {"KYTY_STREAM_ONLY", "KYTY_STREAM_WIDTH", "KYTY_STREAM_HEIGHT",
+	                                 "KYTY_STREAM_FPS", "KYTY_STREAM_FRAMES", "KYTY_STREAM_ASPECT",
+	                                 "KYTY_STREAM_SOCKET", "KYTY_PIPELINE_LIST_PREPARE"};
+	QFile preset(QStringLiteral(KYTY_TEST_PRESET));
+	CHECK(preset.open(QIODevice::ReadOnly));
+	const auto preset_env = QJsonDocument::fromJson(preset.readAll()).object();
+	EXPECT(!preset_env.isEmpty());
+	auto old_preset = preset_env;
+	for (const auto& name: retired_env) old_preset.insert(name, "1");
+	WriteFile(QDir(f.install).filePath("u59-preset.json"), QJsonDocument(old_preset).toJson());
 	auto       plan = s.Result("launch.plan",
 	                           {{"game", id},
 	                            {"standard", QJsonObject {{"display.resolution", "1919x1081"},
@@ -705,18 +715,19 @@ void TestLaunch(Session& s, const Fixture& f, const QString& id) {
 	                                                      {"display.aspect", "fill"},
 	                                                      {"language", "de-DE"},
 	                                                      {"player_name", "Ünïcödé player name"},
-	                                                      {"fullscreen", true},
+	                                                      {"fullscreen", false},
 	                                                      {"display.hide_cursor", true},
 	                                                      {"display.hdr", true}}},
 	                            {"values", QJsonObject {{"hdr_enabled", false}, {"gpu_index", "3"}}},
-	                            {"capture", "native"},
+	                            {"capture", "gamescope"},
+	                            {"play", "stream"},
 	                            {"controllers", QJsonArray {"dualsense"}}});
 	const auto argv = Strings(plan["argv"]);
 	EXPECT(argv.value(0) == QDir(f.install).filePath("kyty_emulator"));
 	EXPECT(ArgAfter(argv, "--screen-width") == "1918");
 	EXPECT(ArgAfter(argv, "--screen-height") == "1080");
-	EXPECT(ArgAfter(argv, "--vblank-frequency") == "120");
-	EXPECT(ArgAfter(argv, "--stream-aspect") == "fill");
+	EXPECT(ArgAfter(argv, "--vblank-frequency") == "144");
+	EXPECT(!argv.contains("--stream-aspect"));
 	EXPECT(ArgAfter(argv, "--console-language") == "4");
 	EXPECT(ArgAfter(argv, "--perf-overlay") == "false");
 	EXPECT(argv.contains("--hdr"));  // standard value applied
@@ -731,17 +742,10 @@ void TestLaunch(Session& s, const Fixture& f, const QString& id) {
 	EXPECT(argv.indexOf("--game-patch") < 0); // no cheat plan yet
 	EXPECT(plan["cwd"].toString() == f.runtime);
 	EXPECT(Strings(plan["writable"]) == QStringList({f.runtime}));
-	EXPECT(plan["native_frames"].toBool());
+	EXPECT(plan["native_frames"] == QJsonValue(false));
 	EXPECT(Strings(plan["controllers"]) == QStringList({"dualsense"}));
 	auto env = plan["env"].toObject();
-	EXPECT(env["KYTY_STREAM_ONLY"].toString() == "1");
-	EXPECT(env["KYTY_STREAM_WIDTH"].toString() == "1918");
-	EXPECT(env["KYTY_STREAM_HEIGHT"].toString() == "1080");
-	EXPECT(env["KYTY_STREAM_FPS"].toString() == "120");
-	QFile preset(QStringLiteral(KYTY_TEST_PRESET));
-	CHECK(preset.open(QIODevice::ReadOnly));
-	const auto preset_env = QJsonDocument::fromJson(preset.readAll()).object();
-	EXPECT(!preset_env.isEmpty());
+	for (const auto& key: retired_env) EXPECT(!env.contains(key));
 	for (auto it = preset_env.begin(); it != preset_env.end(); ++it) {
 		EXPECT(env[it.key()] == it.value());
 	}
@@ -749,8 +753,8 @@ void TestLaunch(Session& s, const Fixture& f, const QString& id) {
 		EXPECT(!key.startsWith("AGS_"));
 	const auto applied = plan["applied"].toObject();
 	EXPECT(applied["display.resolution"].toString() == "1918x1080");
-	EXPECT(applied["display.fps"].toInt() == 120);
-	EXPECT(applied["display.aspect"].toString() == "fill");
+	EXPECT(applied["display.fps"].toInt() == 144);
+	EXPECT(!applied.contains("display.aspect"));
 	EXPECT(applied["language"].toString() == "de-DE");
 	EXPECT(applied["player_name"].toString() == name);
 	EXPECT(applied["input.controller"].toString() == "dualsense");
@@ -758,25 +762,25 @@ void TestLaunch(Session& s, const Fixture& f, const QString& id) {
 	EXPECT(!applied.contains("hdr_enabled"));
 	EXPECT(!applied.contains("gpu_index"));
 
-	plan = s.Result("launch.plan",
-	                {{"game", id},
-	                 {"standard", QJsonObject {{"display.resolution", "9001x10"}, {"display.fps", 144}}},
-	                 {"capture", "gamescope"}});
+	const auto window_plan = [&](const char* capture) {
+		return s.Result("launch.plan",
+		                {{"game", id},
+		                 {"standard", QJsonObject {{"display.resolution", "9001x10"}, {"display.fps", 144}}},
+		                 {"capture", capture},
+		                 {"play", "local"}});
+	};
+	plan = window_plan("gamescope");
+	EXPECT(window_plan("native") == plan);
 	const auto argv2 = Strings(plan["argv"]);
 	EXPECT(ArgAfter(argv2, "--screen-width") == "8192");
 	EXPECT(ArgAfter(argv2, "--screen-height") == "64");
 	EXPECT(ArgAfter(argv2, "--vblank-frequency") == "144");
-	EXPECT(!plan["native_frames"].toBool());
-	EXPECT(!plan["env"].toObject().contains("KYTY_STREAM_ONLY"));
-	EXPECT(plan["env"].toObject()["KYTY_STREAM_FRAMES"].toString() == "0");
-	for (const char* name: {"KYTY_STREAM_WIDTH", "KYTY_STREAM_HEIGHT", "KYTY_STREAM_FPS",
-	                        "KYTY_STREAM_ASPECT", "KYTY_STREAM_SOCKET"})
-		EXPECT(!plan["env"].toObject().contains(name));
+	EXPECT(plan["native_frames"] == QJsonValue(false));
+	EXPECT(plan["env"].toObject() == env);
 	EXPECT(ArgAfter(argv2, "--perf-overlay") == "false");
-	// absent keys keep the game's own setting (default off)
+	// Local launches keep the game's own setting for omitted keys.
 	EXPECT(!argv2.contains("--fullscreen") && !argv2.contains("--hide-cursor") && !argv2.contains("--hdr"));
 	EXPECT(!plan["applied"].toObject()["display.hdr"].toBool());
-	EXPECT(!env.contains("KYTY_STREAM_FRAMES")); // native plans leave the emulator its frame pool
 
 	plan = s.Result("launch.plan", {{"game", id},
 	                                {"values", QJsonObject {{"present_mode", "Fifo"},

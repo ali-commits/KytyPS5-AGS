@@ -83,7 +83,7 @@ Reply Adapter::Hello() const {
 	    {"protocol", 2},
 	    {"version", QStringLiteral(KYTY_AGS_ADAPTER_VERSION)},
 	    {"roles", QJsonArray {"emulator"}},
-	    {"features", QJsonArray {"library", "page", "values", "actions", "native_frames", "metrics"}},
+	    {"features", QJsonArray {"library", "page", "values", "actions", "metrics"}},
 	    {"controllers",
 		 QJsonArray {QJsonObject {
 	         {"kind", "dualsense"},

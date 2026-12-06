@@ -4,10 +4,6 @@
 #include "common/abi.h"
 #include "common/common.h"
 
-#include <array>
-namespace Streaming {
-struct Motion;
-}
 namespace Libs::Controller {
 
 void Initialize();
@@ -91,8 +87,6 @@ void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us);
 void ToggleGyroEmulation(int id);
 void ResetInputState();
 // Streaming source is independent of physical/keyboard holds. Neutralize only this source.
-void SetRemoteInput(bool connected, uint32_t buttons, const std::array<int, 6>& axes);
-void SetRemoteMotion(const Streaming::Motion* motion);
 int  GetActiveControllerId();
 // True when the player has a keyboard or gamepad assigned.
 bool IsPlayerConnected(int player);

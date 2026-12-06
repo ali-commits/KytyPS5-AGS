@@ -89,7 +89,6 @@ struct GraphicContext {
 	vk::PhysicalDeviceMemoryProperties physical_device_memory_properties     = {};
 	vk::Device                         device                                = nullptr;
 	VmaAllocator                       allocator                             = nullptr;
-	bool                               streaming_external_enabled            = false;
 	bool                               memory_budget_ext_enabled             = false;
 	// VK_EXT_external_memory_host, requested only with KYTY_INPLACE (InplaceHeap).
 	bool                               external_memory_host_enabled          = false;

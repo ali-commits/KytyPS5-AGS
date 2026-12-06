@@ -204,8 +204,6 @@ public:
 	QString                user_name                   = "Kyty";
 	int                    user_id                     = Config::DEFAULT_USER_ID;
 	QString                audio_input_device;
-	// Streaming presentation when the game and client aspect ratios differ.
-	QString                stream_aspect_mode           = "fit";
 	PresentMode            present_mode                = PresentMode::Mailbox;
 	bool                   smooth_frametime_fix        = false;
 	int                    gpu_index                   = -1;
@@ -274,7 +272,6 @@ public:
 		user_name                   = other.user_name;
 		user_id                     = other.user_id;
 		audio_input_device          = other.audio_input_device;
-		stream_aspect_mode          = other.stream_aspect_mode;
 		present_mode                = other.present_mode;
 		smooth_frametime_fix        = other.smooth_frametime_fix;
 		gpu_index                   = other.gpu_index;

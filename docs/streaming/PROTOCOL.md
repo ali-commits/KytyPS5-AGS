@@ -1,5 +1,9 @@
 # Local Frame Feed Protocol v1
 
+> Historical wire specification. AGS decision 0136 replaced the frame feed with
+> Streamscope window capture. See [AGS session](../AGS_SESSION.md) for KytyPS5's current
+> session handshake.
+
 Independent wire specification; each program implements it under its own licence.
 Transport: AF_UNIX SOCK_SEQPACKET, backend listener, emulator producer. Private
 runtime directory0700/socket0600; both endpoints check SO_PEERCRED UID == geteuid().

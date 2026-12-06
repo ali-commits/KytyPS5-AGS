@@ -1,5 +1,8 @@
 # Lossless DualSense controller audio and companion receiver
 
+> Historical reference for the controller-audio companion built around the old frame feed.
+> Current AGS sessions provide a virtual controller that KytyPS5 sees through SDL.
+
 Date: 2026-10-16. User approved the companion design and selected full haptic waveforms and controller speaker before latency tuning. Keep the protocol reusable by a later custom Moonlight client and modified TV app; neither client fork is part of this stage.
 
 Kyty base: c889dd109a771f9965eaa1a61d904e473d6e48ec. Host base: f35169866ddf9824a6a580abf0524bec694baede. Current tested runtime is v2/native3c624be5; preserve it.

@@ -1,5 +1,4 @@
 // Exercise the production controller with deterministic host output and time.
-#include "streaming/protocol.h"
 
 #include <SDL3/SDL.h>
 #include <array>
@@ -175,89 +174,7 @@ void SetRumble(uint8_t large, uint8_t small) {
 	Check(PadSetVibration(1, &param) == 0, "vibration request failed");
 }
 
-void TestRemoteSourceReset() {
-  Controller controller;
-  SetButton(1, PAD_BUTTON_CROSS, true);
-  SetAxis(1, Axis::LeftX, 200);
-  SetRemoteInput(true, PAD_BUTTON_CROSS | PAD_BUTTON_CIRCLE,
-                 {0, 128, 128, 128, 0, 255});
-  PadData state{};
-  Check(PadReadState(1, &state) == 0 && (state.buttons & PAD_BUTTON_CIRCLE),
-        "remote input missing");
-  SetAxis(1, Axis::TriggerRight, 0);
-  Check(PadReadState(1, &state) == 0 && state.analog_buttons_r2 == 0,
-        "remote trigger button overrode a newer local zero axis");
-  SetRemoteInput(false, 0, {128, 128, 128, 128, 0, 0});
-  Check(PadReadState(1, &state) == 0 && (state.buttons & PAD_BUTTON_CROSS) &&
-            !(state.buttons & PAD_BUTTON_CIRCLE) && state.left_stick_x == 200,
-        "remote disconnect released physical hold");
-  SetButton(1, PAD_BUTTON_CROSS, false);
-}
-
-void TestRemoteMotionAndEffects() {
-	Controller controller;
-	Disconnect(1);
-	Disconnect(HOST_INPUT_CONTROLLER_ID);
-	PadData data {};
-	Check(PadReadState(1, &data) == 0 && !data.connected, "fixture starts disconnected");
-	SetRemoteInput(true, 0, {128, 128, 128, 128, 0, 0});
-	Check(PadReadState(1, &data) == 0 && data.connected,
-	      "remote controller arrival connects guest pad");
-	const auto count = data.connected_count;
-	SetRemoteInput(true, PAD_BUTTON_CROSS, {128, 128, 128, 128, 0, 0});
-	Check(PadReadState(1, &data) == 0 && data.connected_count == count,
-	      "motion/input updates do not reconnect guest pad");
-	Streaming::Motion sample {Streaming::Motion::Sensor::Accel, 1, 10000, {0, 9.80665f, 0}};
-	SetRemoteMotion(&sample);
-	sample = {Streaming::Motion::Sensor::Gyro, 1, 10000, {0, 0, 1}};
-	SetRemoteMotion(&sample);
-	sample.sequence     = 2;
-	sample.timestamp_us = 20000;
-	SetRemoteMotion(&sample);
-	Check(PadReadState(1, &data) == 0 && std::abs(data.angular_velocity_z - 1.0f) < 0.0001f &&
-	          std::abs(data.acceleration_y - 1.0f) < 0.0001f && data.orientation_z > 0.004f,
-	      "remote SI sensors feed existing fusion and guest units");
-	sample.sequence = 3;
-	sample.value[2] = 10;
-	SetRemoteMotion(&sample);
-	Check(PadReadState(1, &data) == 0 && data.angular_velocity_z == 1.0f,
-	      "stale timestamp cannot overwrite guest sensor");
-	sample.timestamp_us++;
-	sample.value[2] = std::numeric_limits<float>::quiet_NaN();
-	SetRemoteMotion(&sample);
-	Check(PadReadState(1, &data) == 0 && data.angular_velocity_z == 1.0f,
-	      "public motion seam rejects nonfinite sensor values");
-	SetRemoteMotion(nullptr);
-	Check(PadReadState(1, &data) == 0 && data.angular_velocity_z == 0 && data.orientation_z == 0 &&
-	          data.orientation_w == 1 && data.connected,
-	      "remote reset clears IMU without disconnecting input");
-	SetRemoteInput(false, 0, {128, 128, 128, 128, 0, 0});
-	Connect(1);
-	const float local[3] {0, 0, 2};
-	SetSensor(1, Sensor::Gyro, local, 100000);
-	SetRemoteMotion(nullptr);
-	SetRemoteInput(false, 0, {128, 128, 128, 128, 0, 0});
-	Check(PadReadState(1, &data) == 0 && data.angular_velocity_z == 2,
-	      "absent remote reset preserves local IMU");
-	Streaming::adaptive_enabled = true;
-	Streaming::ClearAdaptiveTriggers();
-	PadTriggerEffectParam param {};
-	param.trigger_mask       = 1;
-	param.command[0].mode    = 1;
-	param.command[0].data[0] = 2;
-	param.command[0].data[1] = 8;
-	Check(PadSetTriggerEffect(1, &param) == 0, "remote effect translation request");
-	const auto translated = LastEffect();
-	const auto remote     = Streaming::ReadAdaptiveTriggers();
-	Check(std::equal(remote.left.begin(), remote.left.end(), translated.left_trigger),
-	      "remote mailbox receives exactly the existing eleven translated effect bytes");
-	EmergencyShutdown();
-	const auto stopped = Streaming::ReadAdaptiveTriggers();
-	Check(stopped.enable_bits == 12 && stopped.left[0] == 5 && stopped.right[0] == 5,
-	      "shutdown publishes both trigger stop effects");
-	Streaming::adaptive_enabled = false;
-}
-void TestEmulatedMotionRespectsRemoteOwnershipAndSensorState() {
+void TestEmulatedMotionRespectsSensorState() {
 	Controller controller;
 	const auto read = [] {
 		PadData data {};
@@ -274,34 +191,17 @@ void TestEmulatedMotionRespectsRemoteOwnershipAndSensorState() {
 	ToggleGyroEmulation(1);
 	SetRightStick(1, 255, 128);
 	Check(std::abs(read().orientation_z) > 0.1f, "local stick did not produce emulated tilt");
-	SetRemoteInput(true, 0, {128,128,31,220,0,0});
-	Streaming::Motion sample {Streaming::Motion::Sensor::Gyro, 1, 10000, {0,0,1}};
-	SetRemoteMotion(&sample);
-	sample.sequence = 2; sample.timestamp_us = 20000;
-	SetRemoteMotion(&sample);
-	const auto remote = read();
-	SetAxis(1, Axis::RightX, 0);
-	SetRightStick(1, 20, 240);
-	Check(same_motion(read(), remote), "local emulated tilt overwrote remote sensor ownership");
-	ToggleGyroEmulation(1);
-	Check(same_motion(read(), remote) && read().right_stick_x == 31 && read().right_stick_y == 220,
-	      "leaving emulated tilt reset remote motion or replaced remote axes");
-	ToggleGyroEmulation(1);
-	Check(same_motion(read(), remote) && read().right_stick_x == 31 && read().right_stick_y == 220,
-	      "entering emulated tilt reset remote motion or centered remote axes");
 	Check(PadSetMotionSensorState(1, false) == OK, "disabling motion sensors failed");
 	const auto disabled = read();
 	SetRightStick(1, 255, 0);
 	ToggleGyroEmulation(1);
 	ToggleGyroEmulation(1);
 	Check(same_motion(read(), disabled), "disabled sensors received emulated motion or toggle resets");
-	SetRemoteInput(false,0,{128,128,128,128,0,0});
-	const auto disconnected = read();
 	SetAxis(1, Axis::RightY, 255);
-	Check(same_motion(read(), disconnected), "disabled local tilt published after remote disconnect");
+	Check(same_motion(read(), disabled), "disabled local tilt published on an axis event");
 	Check(PadSetMotionSensorState(1, true) == OK, "enabling motion sensors failed");
 	SetRightStick(1, 255, 0);
-	Check(std::abs(read().orientation_z) > 0.1f, "local tilt did not resume after remote disconnect and sensor enable");
+	Check(std::abs(read().orientation_z) > 0.1f, "local tilt did not resume after enabling sensors");
 }
 
 void TestSpecialPortWithoutDevice() {
@@ -910,9 +810,7 @@ void TestTouchWithoutClick() {
 
 int main() {
 	Config::Initialize();
-	TestRemoteSourceReset();
-	TestRemoteMotionAndEffects();
-	TestEmulatedMotionRespectsRemoteOwnershipAndSensorState();
+	TestEmulatedMotionRespectsSensorState();
 	TestSettingCycles();
 	TestGlobalControllerLevels();
 	TestPlayerUserIds();

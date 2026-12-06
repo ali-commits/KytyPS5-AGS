@@ -23,10 +23,12 @@ The emulator also runs on its own: the Qt launcher (`kyty_launcher`) is kept as 
 - **Controllers:** DualSense audio, haptics and gyro through the virtual controller AGS provides
   ([controller audio](docs/dualsense-controller-audio.md)).
 - **AGS integration:** the `kyty-ags-adapter` (AGS extension protocol 2: library, settings and game
-  pages, cheats, trophies, additional content, metrics), frames shared with the AGS capture path, and the session socket
-  ([AGS session](docs/AGS_SESSION.md)). Resolution, frame rate, full screen, hide cursor and HDR
-  come from AGS settings. HDR stays off for now: the AGS stream is 8-bit SDR, and HDR output from
-  this emulator currently looks clipped.
+  pages, cheats, trophies, additional content, metrics). Streamscope captures the emulator's
+  fullscreen SDL/Vulkan window inside its nested display. The [AGS session socket](docs/AGS_SESSION.md)
+  carries subscribed emulator metrics. Resolution, frame rate, full screen, hide cursor and HDR
+  come from AGS settings. The standalone launcher and local AGS launches use the normal window and
+  their fullscreen preference. HDR stays off for now: the AGS stream is 8-bit SDR, and HDR output
+  from this emulator currently looks clipped.
 
 Release notes: [docs/release-notes.md](docs/release-notes.md).
 
