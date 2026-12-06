@@ -7,7 +7,7 @@ with protocol 1 hosts. Local launches use the selected fullscreen preference.
 
 ## Environment and handshake
 
-AGS passes `AGS_SESSION_SOCKET` and `AGS_SESSION_PROTOCOL=1` on Linux. The emulator connects
+AGS passes `AGS_SESSION_SOCKET` and `AGS_SESSION_PROTOCOL` (`2` from current hosts; `1` is also accepted) on Linux. The emulator connects
 to the same-user Unix `SOCK_SEQPACKET` socket and sends
 `{"type":"hello","version":1,"frames":false}` with no file descriptors. AGS replies
 `{"type":"accepted","version":1,"frames":false}` before subscribing. AGS may announce its

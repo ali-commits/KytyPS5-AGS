@@ -46,10 +46,13 @@ static void TestEnvSelection() {
 	const auto ags = SelectSessionSocket("/run/ags.sock", "1");
 	Check(ags.source == SessionSocketSource::Ags && std::strcmp(ags.path, "/run/ags.sock") == 0,
 	      "AGS socket with protocol 1 is used");
-	for (const char* protocol: {static_cast<const char*>(nullptr), "", "2", "0", "1 ", "01"}) {
+	const auto ags2 = SelectSessionSocket("/run/ags.sock", "2");
+	Check(ags2.source == SessionSocketSource::Ags && std::strcmp(ags2.path, "/run/ags.sock") == 0,
+	      "AGS socket with protocol 2 is used");
+	for (const char* protocol: {static_cast<const char*>(nullptr), "", "3", "0", "1 ", "01", "2 "}) {
 		const auto choice = SelectSessionSocket("/run/ags.sock", protocol);
 		Check(choice.path == nullptr && choice.source == SessionSocketSource::ProtocolMismatch,
-		      "AGS socket without protocol 1 is ignored");
+		      "AGS socket without protocol 1 or 2 is ignored");
 		Check(OverlayToggleAllowed(choice), "an unusable socket leaves F2 enabled");
 	}
 	Check(SelectSessionSocket("", "1").source == SessionSocketSource::None, "empty socket is unset");
@@ -64,6 +67,8 @@ static void TestEnvSelection() {
 	Check(SessionSocket() == nullptr, "AGS socket without protocol is ignored");
 	setenv("AGS_SESSION_PROTOCOL", "1", 1);
 	Check(std::strcmp(SessionSocket(), "/run/ags.sock") == 0, "environment AGS name");
+	setenv("AGS_SESSION_PROTOCOL", "2", 1);
+	Check(std::strcmp(SessionSocket(), "/run/ags.sock") == 0, "environment AGS protocol 2");
 	unsetenv("AGS_SESSION_SOCKET");
 	unsetenv("AGS_SESSION_PROTOCOL");
 	unsetenv("KYTY_STREAM_SOCKET");

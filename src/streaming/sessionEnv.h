@@ -17,7 +17,9 @@ struct SessionSocketChoice {
 [[nodiscard]] inline SessionSocketChoice SelectSessionSocket(const char* ags_socket,
                                                              const char* ags_protocol) noexcept {
 	if (ags_socket == nullptr || *ags_socket == '\0') return {};
-	if (ags_protocol != nullptr && std::strcmp(ags_protocol, "1") == 0)
+	// Every AGS host sets 2; the descriptor-free v1 hello works under 1 and 2.
+	if (ags_protocol != nullptr &&
+	    (std::strcmp(ags_protocol, "1") == 0 || std::strcmp(ags_protocol, "2") == 0))
 		return {ags_socket, SessionSocketSource::Ags};
 	return {nullptr, SessionSocketSource::ProtocolMismatch};
 }
@@ -29,7 +31,7 @@ struct SessionSocketChoice {
 	if (choice.source == SessionSocketSource::ProtocolMismatch) {
 		static std::atomic_flag logged = ATOMIC_FLAG_INIT;
 		if (!logged.test_and_set(std::memory_order_relaxed))
-			std::fprintf(stderr, "AGS session socket ignored: expected AGS_SESSION_PROTOCOL=1\n");
+			std::fprintf(stderr, "AGS session socket ignored: expected AGS_SESSION_PROTOCOL=1 or 2\n");
 	}
 	return choice;
 }
