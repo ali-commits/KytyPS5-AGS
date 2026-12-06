@@ -1,5 +1,8 @@
 # Controller audio PCM producer
 
+> Historical reference for the controller-audio companion built around the old frame feed.
+> Current AGS sessions provide a virtual controller that KytyPS5 sees through SDL.
+
 The binding contract, exact 72-byte field offsets, enums, limits and direction rules are in
 [the approved specification](dualsense-controller-audio.md).
 `src/controller_audio` is dependency-free C++20 and can be linked by the emulator and its
