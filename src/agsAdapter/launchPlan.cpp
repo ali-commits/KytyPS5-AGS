@@ -206,7 +206,12 @@ Reply Plan(const GameEntry& game, const QJsonObject& params, const QString& runt
 	} else if (const auto fullscreen = standard[QStringLiteral("fullscreen")]; fullscreen.isBool()) {
 		info.fullscreen_enabled = fullscreen.toBool();
 	}
-	if (const auto v = standard[QStringLiteral("hide_cursor")]; v.isBool()) info.hide_cursor_enabled = v.toBool();
+	const auto hide_cursor = standard.value(QStringLiteral("display.hide_cursor"));
+	if (hide_cursor.isBool()) {
+		info.hide_cursor_enabled = hide_cursor.toBool();
+	} else if (const auto legacy = standard.value(QStringLiteral("hide_cursor")); legacy.isBool()) {
+		info.hide_cursor_enabled = legacy.toBool();
+	}
 	if (const auto v = standard[QStringLiteral("hdr")]; v.isBool()) info.hdr_enabled = v.toBool();
 	info.perf_overlay_enabled = false; // AGS draws the overlay (STANDARD.md section 8.2)
 

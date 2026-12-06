@@ -588,6 +588,16 @@ void TestSettings(Session& s, const Fixture& f, const QString& id) {
 }
 
 void TestLaunch(Session& s, const Fixture& f, const QString& id) {
+	const QStringList retired_env = {"KYTY_STREAM_ONLY", "KYTY_STREAM_WIDTH", "KYTY_STREAM_HEIGHT",
+	                                 "KYTY_STREAM_FPS", "KYTY_STREAM_FRAMES", "KYTY_STREAM_ASPECT",
+	                                 "KYTY_STREAM_SOCKET", "KYTY_PIPELINE_LIST_PREPARE"};
+	QFile preset(QStringLiteral(KYTY_TEST_PRESET));
+	CHECK(preset.open(QIODevice::ReadOnly));
+	const auto preset_env = QJsonDocument::fromJson(preset.readAll()).object();
+	EXPECT(!preset_env.isEmpty());
+	auto old_preset = preset_env;
+	for (const auto& name: retired_env) old_preset.insert(name, "1");
+	WriteFile(QDir(f.install).filePath("u59-preset.json"), QJsonDocument(old_preset).toJson());
 	auto       plan = s.Result("launch.plan",
 	                           {{"game", id},
 	                            {"standard", QJsonObject {{"resolution", "1919x1081"},
@@ -596,7 +606,7 @@ void TestLaunch(Session& s, const Fixture& f, const QString& id) {
 	                                                      {"language", "de-DE"},
 	                                                      {"player_name", "Ünïcödé player name"},
 	                                                      {"fullscreen", false},
-	                                                      {"hide_cursor", true},
+	                                                      {"display.hide_cursor", true},
 	                                                      {"hdr", true}}},
 	                            {"player", QJsonObject {{"hdr_enabled", false}, {"gpu_index", "3"}}},
 	                            {"capture", "gamescope"},
@@ -625,14 +635,7 @@ void TestLaunch(Session& s, const Fixture& f, const QString& id) {
 	EXPECT(plan["native_frames"] == QJsonValue(false));
 	EXPECT(Strings(plan["controllers"]) == QStringList({"dualsense"}));
 	auto env = plan["env"].toObject();
-	for (const char* key: {"KYTY_STREAM_ONLY", "KYTY_STREAM_WIDTH", "KYTY_STREAM_HEIGHT",
-	                       "KYTY_STREAM_FPS", "KYTY_STREAM_FRAMES", "KYTY_STREAM_ASPECT",
-	                       "KYTY_STREAM_SOCKET"})
-		EXPECT(!env.contains(key));
-	QFile preset(QStringLiteral(KYTY_TEST_PRESET));
-	CHECK(preset.open(QIODevice::ReadOnly));
-	const auto preset_env = QJsonDocument::fromJson(preset.readAll()).object();
-	EXPECT(!preset_env.isEmpty());
+	for (const auto& key: retired_env) EXPECT(!env.contains(key));
 	for (auto it = preset_env.begin(); it != preset_env.end(); ++it) {
 		EXPECT(env[it.key()] == it.value());
 	}
