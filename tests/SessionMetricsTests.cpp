@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <mutex>
@@ -44,53 +43,23 @@ static bool Wait(const std::function<bool()>& condition, int milliseconds = 3000
 // ---- environment selection ----------------------------------------------------------------
 
 static void TestEnvSelection() {
-	auto c = SelectSessionSocket("/run/ags.sock", "1", nullptr);
-	Check(c.source == SessionSocketSource::Ags && std::strcmp(c.path, "/run/ags.sock") == 0,
+	const auto ags = SelectSessionSocket("/run/ags.sock", "1");
+	Check(ags.source == SessionSocketSource::Ags && std::strcmp(ags.path, "/run/ags.sock") == 0,
 	      "AGS socket with protocol 1 is used");
-	c = SelectSessionSocket("/run/ags.sock", "1", "/run/old.sock");
-	Check(c.source == SessionSocketSource::Ags && std::strcmp(c.path, "/run/ags.sock") == 0,
-	      "AGS name wins over the legacy name");
 	for (const char* protocol: {static_cast<const char*>(nullptr), "", "2", "0", "1 ", "01"}) {
-		c = SelectSessionSocket("/run/ags.sock", protocol, nullptr);
-		Check(c.path == nullptr && c.source == SessionSocketSource::ProtocolMismatch,
+		const auto choice = SelectSessionSocket("/run/ags.sock", protocol);
+		Check(choice.path == nullptr && choice.source == SessionSocketSource::ProtocolMismatch,
 		      "AGS socket without protocol 1 is ignored");
+		Check(OverlayToggleAllowed(choice), "an unusable socket leaves F2 enabled");
 	}
-	c = SelectSessionSocket("/run/ags.sock", "2", "/run/old.sock");
-	Check(c.path == nullptr && c.source == SessionSocketSource::ProtocolMismatch,
-	      "a protocol mismatch does not fall back to the legacy socket");
-	c = SelectSessionSocket(nullptr, nullptr, "/run/old.sock");
-	Check(c.source == SessionSocketSource::Legacy && std::strcmp(c.path, "/run/old.sock") == 0,
-	      "KYTY_STREAM_SOCKET is the fallback when AGS_SESSION_SOCKET is unset");
-	c = SelectSessionSocket("", "1", "/run/old.sock");
-	Check(c.source == SessionSocketSource::Legacy, "an empty AGS socket counts as unset");
-	c = SelectSessionSocket(nullptr, "1", "");
-	Check(c.path == nullptr && c.source == SessionSocketSource::None, "empty legacy is unset");
-	c = SelectSessionSocket(nullptr, nullptr, nullptr);
-	Check(c.path == nullptr && c.source == SessionSocketSource::None, "nothing set");
+	Check(SelectSessionSocket("", "1").source == SessionSocketSource::None, "empty socket is unset");
+	Check(!OverlayToggleAllowed(ags) && OverlayToggleAllowed(SelectSessionSocket(nullptr, nullptr)),
+	      "F2 toggles are off while an AGS session socket is in use");
 
-	Check(!OverlayToggleAllowed(SelectSessionSocket("/s", "1", nullptr)) &&
-	          OverlayToggleAllowed(SelectSessionSocket(nullptr, nullptr, "/s")) &&
-	          OverlayToggleAllowed(SelectSessionSocket(nullptr, nullptr, nullptr)) &&
-	          OverlayToggleAllowed(SelectSessionSocket("/s", "2", nullptr)),
-	      "F2 toggles are off exactly while an AGS session socket is in use");
-	const auto ags    = SessionSocketSource::Ags;
-	const auto legacy = SessionSocketSource::Legacy;
-	Check(FramesRequested(nullptr, false, ags) && FramesRequested("1", false, ags) &&
-	          !FramesRequested("0", false, ags) && FramesRequested("0", true, ags),
-	      "KYTY_STREAM_FRAMES=0 opts out of frames unless stream-only");
-	Check(FramesRequested("0", false, legacy), "the legacy socket ignores KYTY_STREAM_FRAMES");
-	Check(MetricsOnlyAllowed(ags) && !MetricsOnlyAllowed(legacy) &&
-	          !MetricsOnlyAllowed(SessionSocketSource::None) &&
-	          !MetricsOnlyAllowed(SessionSocketSource::ProtocolMismatch),
-	      "only an AGS socket may carry a connection without a frame pool");
-
-	// The real lookup used by all four read sites.
 	unsetenv("AGS_SESSION_SOCKET");
 	unsetenv("AGS_SESSION_PROTOCOL");
-	unsetenv("KYTY_STREAM_SOCKET");
-	Check(SessionSocket() == nullptr, "no environment, no socket");
 	setenv("KYTY_STREAM_SOCKET", "/run/old.sock", 1);
-	Check(std::strcmp(SessionSocket(), "/run/old.sock") == 0, "environment fallback");
+	Check(SessionSocket() == nullptr, "legacy capture environment is ignored");
 	setenv("AGS_SESSION_SOCKET", "/run/ags.sock", 1);
 	Check(SessionSocket() == nullptr, "AGS socket without protocol is ignored");
 	setenv("AGS_SESSION_PROTOCOL", "1", 1);
@@ -206,11 +175,7 @@ static void TestUnknownTypeLog() {
 	UnknownTypeLog log;
 	Check(log.First("future") && !log.First("future") && log.First("other") && !log.First("other"),
 	      "each unknown type is reported once");
-	for (const char* known: {"welcome", "accepted", "error", "release", "input", "motion", "reset",
-	                         "controller-audio-state", "metrics.subscribe"})
-		Check(IsKnownPacketType(known), "known type");
-	Check(!IsKnownPacketType("future") && !IsKnownPacketType("") && !IsKnownPacketType("Release"),
-	      "unknown types");
+
 }
 
 // ---- counters versus overlay --------------------------------------------------------------
@@ -310,14 +275,14 @@ struct Listener {
 		      }),
 		      "worker connects");
 	}
-	// Next packet of `type` (other types, such as the once-a-second status, are skipped).
-	bool Next(const char* type, Json& out, int milliseconds = 3000, size_t fds = 0) {
+	// Wait for a packet of the given type.
+	bool Next(const char* type, Json& out, int milliseconds = 3000) {
 		return Wait(
 		    [&] {
-			    Packet     packet;
-			    const auto result = ReceivePacket(peer, packet, fds);
-			    if (result == ReceiveResult::Packet && packet.json["type"] == type) {
-				    out = packet.json;
+			    Json packet;
+			    const auto result = ReceivePacket(peer, packet);
+			    if (result == ReceiveResult::Packet && packet["type"] == type) {
+				    out = std::move(packet);
 				    return true;
 			    }
 			    return false;
@@ -338,12 +303,11 @@ struct Listener {
 
 struct Hooks {
 	std::atomic<uint32_t> mask {0};
-	std::atomic<int>      changes {0}, samples {0};
+	std::atomic<int>      samples {0};
 	MetricsHooks          Make() {
 		MetricsHooks hooks;
 		hooks.subscribed = [this](MetricMask keys) {
 			mask = keys;
-			changes++;
 		};
 		hooks.sample = [this](MetricMask keys) {
 			samples++;
@@ -366,137 +330,25 @@ static Json SubscribePacket(std::initializer_list<const char*> keys, int interva
 	return {{"type", "metrics.subscribe"}, {"keys", list}, {"interval_ms", interval}};
 }
 
-static void TestUnknownPacketsIgnoredWithPool() {
-	Listener         listener;
-	Hooks            hooks;
-	std::atomic<int> resets {0};
-	auto             transport = std::make_unique<Transport>(
-	    listener.path,
-	    [&](const Input* i) {
-		    if (!i) resets++;
-	    },
-	    [](uint64_t) { return true; }, Transport::MotionSink {}, hooks.Make());
-	listener.Accept();
-	// Before the pool is accepted an unknown type is ignored, not fatal.
-	Check(SendPacket(listener.peer, {{"type", "welcome"}, {"version", 1}}), "welcome");
-	Check(Wait([&] { return transport->Generation() > 0; }), "welcome observed");
-	Check(SendPacket(listener.peer, {{"type", "future.thing"}, {"x", 1}}),
-	      "unknown type before attach");
-	Check(SendPacket(listener.peer, {{"type", "other"}}), "second unknown type before attach");
-	auto           ring = std::make_shared<LeaseRing>(9);
-	PoolDescriptor descriptor;
-	descriptor.epoch            = 9;
-	descriptor.width            = 1920;
-	descriptor.height           = 1080;
-	descriptor.stride           = 8192;
-	descriptor.allocation_sizes = {8847360, 8847360, 8847360};
-	descriptor.gpu_uuid         = "00112233445566778899aabbccddeeff";
-	std::array<int, 9> fds;
-	for (auto& fd: fds)
-		fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-	transport->SetPool(descriptor, fds, ring, transport->Generation());
-	Json hello;
-	Check(listener.Next("hello", hello, 3000, 9) && hello["epoch"] == 9, "hello with nine fds");
-	Check(!hello.contains("frames"), "a pool hello does not carry the frames marker");
-	Check(SendPacket(listener.peer, {{"type", "accepted"},
-	                                 {"version", 1},
-	                                 {"epoch", 9},
-	                                 {"transport", "vulkan-buffer-fd"}}),
-	      "accept");
-	Check(Wait([&] { return transport->Attached(); }), "attached");
-	Check(SendPacket(listener.peer, {{"type", "future.thing"}}), "unknown type while attached");
-	// Subscribing while attached works and a pool-mode metrics message arrives.
-	Check(SendPacket(listener.peer, SubscribePacket({"game_fps", "bogus", "frame_time_ms"}, 250)),
-	      "subscribe");
-	Json metrics;
-	Check(listener.Next("metrics", metrics), "metrics arrive in pool mode");
-	Check(metrics["values"].size() == 2 && metrics["values"]["game_fps"] == 60.0 &&
-	          metrics["values"]["frame_time_ms"] == 16.6 && metrics["t_ms"].is_number_unsigned(),
-	      "only the subscribed catalog keys are sent");
-	Check(hooks.mask == (MetricBit(Metric::GameFps) | MetricBit(Metric::FrameTimeMs)),
-	      "subscription reaches the emulator hook with unknown keys dropped");
-	Check(listener.Silent("metrics", 600), "interval 250 is clamped to the 1000 ms minimum");
-	Check(listener.Next("metrics", metrics, 1500), "next message after the interval");
-	// Known types keep their handling: a motion packet without the capability drops the link.
-	Check(SendPacket(listener.peer, {{"type", "motion"}}), "motion without capability");
-	Check(Wait([&] { return !transport->Attached(); }), "known gated type still disconnects");
-	Check(Wait([&] { return hooks.mask == 0; }), "disconnect clears the subscription");
-	Check(resets >= 1, "disconnect resets input");
-	Check(!ring->TryAcquire(), "pool ring released");
-	transport.reset();
-	for (int fd: fds)
-		close(fd);
-}
-
-static std::array<int, 9> OpenFds() {
-	std::array<int, 9> fds;
-	for (auto& fd: fds)
-		fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-	return fds;
-}
-
-static PoolDescriptor TestDescriptor(uint64_t epoch) {
-	PoolDescriptor descriptor;
-	descriptor.epoch            = epoch;
-	descriptor.width            = 1920;
-	descriptor.height           = 1080;
-	descriptor.stride           = 8192;
-	descriptor.allocation_sizes = {8847360, 8847360, 8847360};
-	descriptor.gpu_uuid         = "00112233445566778899aabbccddeeff";
-	return descriptor;
-}
-
-static void TestPoolModeMetricsWaitForAccepted() {
-	Listener listener;
-	Hooks    hooks;
-	auto     transport = std::make_unique<Transport>(
-	    listener.path, [](const Input*) {}, [](uint64_t) { return true; }, Transport::MotionSink {},
-	    hooks.Make());
-	listener.Accept();
-	Check(SendPacket(listener.peer, {{"type", "welcome"}, {"version", 1}}), "welcome");
-	Check(Wait([&] { return transport->Generation() > 0; }), "welcome observed");
-	auto ring = std::make_shared<LeaseRing>(11);
-	auto fds  = OpenFds();
-	transport->SetPool(TestDescriptor(11), fds, ring, transport->Generation());
-	Json hello;
-	Check(listener.Next("hello", hello, 3000, 9), "hello with nine fds");
-	// Subscribed before the pool is accepted: nothing is sent yet.
-	Check(SendPacket(listener.peer, SubscribePacket({"game_fps"}, 1000)), "early subscribe");
-	Check(Wait([&] { return hooks.mask != 0; }), "subscription stored");
-	Check(listener.Silent("metrics", 1300), "pool mode sends no metrics before accepted");
-	Check(hooks.samples == 0, "and the source is not read before accepted");
-	Check(SendPacket(listener.peer, {{"type", "accepted"},
-	                                 {"version", 1},
-	                                 {"epoch", 11},
-	                                 {"transport", "vulkan-buffer-fd"}}),
-	      "accept");
-	Json metrics;
-	Check(listener.Next("metrics", metrics), "metrics follow once accepted");
-	// SetMetricsOnly on an attached transport is ignored: a gated packet still drops the link,
-	// which a metrics-only connection would not do.
-	transport->SetMetricsOnly();
-	Check(SendPacket(listener.peer, {{"type", "motion"}}), "motion without capability");
-	Check(Wait([&] { return !transport->Attached(); }), "SetMetricsOnly while attached is ignored");
-	transport.reset();
-	for (int fd: fds)
-		close(fd);
-}
-
 static void TestUnsubscribeStopsMetrics() {
 	Listener listener;
 	Hooks    hooks;
-	auto     transport = std::make_unique<Transport>(
-	    listener.path, [](const Input*) {}, [](uint64_t) { return true; }, Transport::MotionSink {},
-	    hooks.Make(), true);
+	Transport transport(listener.path, hooks.Make());
 	listener.Accept();
-	Check(SendPacket(listener.peer, {{"type", "welcome"}, {"version", 1}}), "welcome");
+	// The host advertises its highest version but still accepts a v1 metrics connection.
+	Check(SendPacket(listener.peer, {{"type", "welcome"}, {"version", 2}}), "host welcome");
 	Json hello;
-	Check(listener.Next("hello", hello), "metrics-only hello");
-	Check(hello["version"] == 1 && hello["frames"] == false && hello.size() == 3,
+	Check(listener.Next("hello", hello), "metrics-only hello without descriptors");
+	Check(hello == Json({{"type", "hello"}, {"version", 1}, {"frames", false}}),
 	      "hello is marked frames:false and carries no pool fields");
+	Json metrics;
+	Check(SendPacket(listener.peer, SubscribePacket({"game_fps"}, 1000)), "early subscribe");
+	Check(listener.Silent("metrics", 150) && hooks.mask == 0 && hooks.samples == 0,
+	      "metrics wait until the host accepts the hello");
+	Check(SendPacket(listener.peer, {{"type", "accepted"}, {"version", 1}, {"frames", false}}),
+	      "host accepts protocol 1");
 	Check(SendPacket(listener.peer, SubscribePacket({"shader_compiles", "guest_memory_mb"}, 1000)),
 	      "subscribe");
-	Json metrics;
 	Check(listener.Next("metrics", metrics), "first metrics immediately");
 	Check(metrics["values"].size() == 2 && metrics["values"]["shader_compiles"] == 7 &&
 	          metrics["values"]["shader_compiles"].is_number_unsigned() &&
@@ -504,17 +356,9 @@ static void TestUnsubscribeStopsMetrics() {
 	      "values for the subscribed keys");
 	Check(hooks.mask == (MetricBit(Metric::ShaderCompiles) | MetricBit(Metric::GuestMemoryMb)),
 	      "hook sees the key set");
-	// Frame and controller packets mean nothing here; they must not end the connection.
-	Check(SendPacket(listener.peer, {{"type", "accepted"},
-	                                 {"version", 1},
-	                                 {"epoch", 1},
-	                                 {"transport", "vulkan-buffer-fd"}}),
-	      "accepted");
-	Check(SendPacket(listener.peer,
-	                 {{"type", "release"}, {"epoch", 1}, {"slot", 0}, {"sequence", 1}}),
-	      "release");
-	Check(SendPacket(listener.peer, {{"type", "future.thing"}}), "unknown");
-	Check(listener.Next("metrics", metrics, 2500), "still serving metrics after stray packets");
+	Check(SendPacket(listener.peer, {{"type", "future.thing"}}), "unknown packet");
+	Check(listener.Silent("metrics", 600), "the catalog interval limits the send rate");
+	Check(listener.Next("metrics", metrics, 1500), "unknown packet leaves the subscription active");
 	// A malformed subscription leaves the old one in force.
 	Check(SendPacket(listener.peer, {{"type", "metrics.subscribe"}, {"keys", 3}}), "malformed");
 	Check(listener.Next("metrics", metrics, 2500), "malformed subscribe is ignored");
@@ -535,27 +379,15 @@ static void TestUnsubscribeStopsMetrics() {
 	close(listener.peer);
 	listener.peer = -1;
 	Check(Wait([&] { return hooks.mask == 0; }), "disconnect clears collection");
-	transport.reset();
-	Check(hooks.mask == 0, "destruction leaves no collection on");
-}
 
-static void TestMetricsOnlyAfterPoolFailure() {
-	Listener listener;
-	Hooks    hooks;
-	auto     transport = std::make_unique<Transport>(
-	    listener.path, [](const Input*) {}, [](uint64_t) { return true; }, Transport::MotionSink {},
-	    hooks.Make());
+	// Reconnection starts fresh and works even when the host sends no welcome.
 	listener.Accept();
-	transport->SetMetricsOnly(); // The pool could not be created.
-	Check(SendPacket(listener.peer, {{"type", "welcome"}, {"version", 1}}), "welcome");
-	Json hello;
-	Check(listener.Next("hello", hello) && hello["frames"] == false, "metrics-only hello");
-	Check(SendPacket(listener.peer, SubscribePacket({"game_fps", "shader_compiles"}, 1000)),
-	      "subscribe");
-	Json metrics;
-	Check(listener.Next("metrics", metrics) && metrics["values"].size() == 2,
-	      "a metrics-only connection serves metrics after subscribe");
-	transport.reset();
+	Check(listener.Next("hello", hello), "reconnected metrics-only hello");
+	Check(listener.Silent("metrics", 150), "reconnection has no subscription");
+	Check(SendPacket(listener.peer, {{"type", "accepted"}, {"version", 1}, {"frames", false}}),
+	      "reconnect accepted");
+	Check(SendPacket(listener.peer, SubscribePacket({"game_fps"}, 1000)), "subscribe again");
+	Check(listener.Next("metrics", metrics), "metrics after reconnect");
 }
 
 int main() {
@@ -566,9 +398,6 @@ int main() {
 	TestUnknownTypeLog();
 	TestCounterOverlaySplit();
 	TestPacerSamplerBaseline();
-	TestUnknownPacketsIgnoredWithPool();
-	TestPoolModeMetricsWaitForAccepted();
 	TestUnsubscribeStopsMetrics();
-	TestMetricsOnlyAfterPoolFailure();
 	std::puts("SessionMetricsTests passed");
 }

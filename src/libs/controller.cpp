@@ -13,8 +13,6 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/padData.h"
-#include "streaming/feedback.h"
-#include "streaming/protocol.h"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -141,8 +139,6 @@ public:
 	bool SetTriggerEffect(const PadTriggerEffectParam& param);
 	void GetTriggerEffectState(int32_t* state);
 
-	void  RemoteMotion(const Streaming::Motion* motion);
-	void  RemoteInput(bool connected, uint32_t buttons, const std::array<int, 6>& axes);
 	void  CycleSetting(Setting setting);
 	float GetSettingScale(Setting setting) const;
 	void  ReadState(ControllerState* state, bool* flag, int* count);
@@ -161,8 +157,6 @@ private:
 	const int m_player;
 
 	void AddState();
-	void ApplyMotion(Sensor sensor, const float* data, uint64_t time_us);
-	void ResetRemoteMotion();
 	// Emulated tilt: the right stick drives pitch and roll instead of the stick axes.
 	void UpdateEmulatedTilt();
 	// Apply cached output without changing its game-requested lifetime; caller holds m_mutex.
@@ -183,8 +177,6 @@ private:
 	std::array<float, 3>   m_up_reference {0.0f, 1.0f, 0.0f};
 	bool                   m_up_reference_valid = false;
 	SourceState            m_input_sources;
-	bool                   m_remote_connected = false, m_remote_motion = false;
-	Streaming::MotionOrder m_remote_motion_order;
 	ControllerState        m_state;
 	ControllerState        m_states[STATES_MAX];
 	bool                   m_obtained[STATES_MAX] {};
@@ -520,10 +512,8 @@ void EmergencyShutdown() {
 		}
 	}
 	g_pad_players.clear();
-	Streaming::ClearAdaptiveTriggers();
 	for (const auto& player: g_players) {
 		if (player != nullptr) {
-			player->RemoteInput(false, 0, {128, 128, 128, 128, 0, 0});
 			player->SetDevices(-1);
 		}
 	}
@@ -557,7 +547,7 @@ void GameController::SetDevices(int active_id) {
 		}
 	}
 
-	const bool new_connected = active_id != -1 || m_remote_connected;
+	const bool new_connected = active_id != -1;
 	if (!m_connected && new_connected) {
 		m_connected_count++;
 	}
@@ -569,13 +559,7 @@ void GameController::SetDevices(int active_id) {
 	m_emulated_time  = 0;
 	m_emulated_stick = {128, 128};
 
-	if (m_remote_connected)
-		m_input_sources.ResetLocal();
-	else
-		m_input_sources = {};
-	m_state.buttons = m_input_sources.Buttons();
-	for (size_t i = 0; i < 6; i++)
-		m_state.axes[i] = m_input_sources.Axis(i);
+	m_input_sources = {};
 	m_up_reference_valid = false;
 	m_states_num         = 0;
 	m_first_state        = 0;
@@ -746,14 +730,10 @@ float Length(const Vec3& v) {
 
 void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t time_us) {
 	Common::LockGuard lock(m_mutex);
-	if (id != m_active_id || m_remote_motion) {
+	if (id != m_active_id) {
 		return;
 	}
 
-	ApplyMotion(sensor, data, time_us);
-}
-
-void GameController::ApplyMotion(Sensor sensor, const float* data, uint64_t time_us) {
 	if (!m_motion_enabled) return;
 	// Convert acceleration to G; angular velocity is already in rad/s.
 	if (sensor == Sensor::Accel) {
@@ -814,51 +794,6 @@ void GameController::ApplyMotion(Sensor sensor, const float* data, uint64_t time
 	AddState();
 }
 
-void GameController::ResetRemoteMotion() {
-	m_remote_motion_order.Reset();
-	if (!m_remote_motion) return;
-	m_remote_motion      = false;
-	m_state.accel        = {0.0f, 1.0f, 0.0f};
-	m_state.gyro         = {};
-	m_state.orientation  = {0.0f, 0.0f, 0.0f, 1.0f};
-	m_gyro_time          = 0;
-	m_up_reference_valid = false;
-	m_state.time         = LibKernel::KernelGetProcessTime();
-	AddState();
-}
-
-void GameController::RemoteMotion(const Streaming::Motion* motion) {
-	Common::LockGuard lock(m_mutex);
-	if (motion == nullptr) {
-		ResetRemoteMotion();
-		return;
-	}
-	if (!m_remote_connected || !motion->sequence || !motion->timestamp_us ||
-	    motion->timestamp_us > INT64_MAX ||
-	    (motion->sensor != Streaming::Motion::Sensor::Accel &&
-	     motion->sensor != Streaming::Motion::Sensor::Gyro))
-		return;
-	const float limit = motion->sensor == Streaming::Motion::Sensor::Gyro ? 40.0f : 160.0f;
-	for (float value: motion->value)
-		if (!std::isfinite(value) || std::abs(value) > limit) return;
-	if (!m_remote_motion_order.Accept(*motion)) return;
-	if (!m_remote_motion) {
-		m_state.accel        = {0.0f, 1.0f, 0.0f};
-		m_state.gyro         = {};
-		m_state.orientation  = {0.0f, 0.0f, 0.0f, 1.0f};
-		m_gyro_time          = 0;
-		m_up_reference_valid = false;
-		m_remote_motion      = true;
-	}
-	ApplyMotion(motion->sensor == Streaming::Motion::Sensor::Gyro ? Sensor::Gyro : Sensor::Accel,
-	            motion->value.data(), motion->timestamp_us);
-}
-
-void SetRemoteMotion(const Streaming::Motion* motion) {
-	Common::LockGuard lock(g_router_mutex);
-	if (g_players[0] != nullptr) g_players[0]->RemoteMotion(motion);
-}
-
 void GameController::SetMotionSensorState(bool enable) {
 	Common::LockGuard lock(m_mutex);
 	if (m_motion_enabled != enable) {
@@ -880,9 +815,7 @@ static Quat QuatMultiply(const Quat& a, const Quat& b) {
 }
 
 void GameController::UpdateEmulatedTilt() {
-	// Remote sensors own the fused motion state until they disconnect; guest sensor
-	// disable applies equally to physical, remote and emulated inputs.
-	if (m_remote_motion || !m_motion_enabled) {
+	if (!m_motion_enabled) {
 		m_emulated_time = 0;
 		return;
 	}
@@ -940,29 +873,25 @@ void GameController::ToggleGyroEmulation(int id) {
 	if (m_gyro_emulation) {
 		m_emulated_stick = {m_state.axes[static_cast<int>(Axis::RightX)],
 		                    m_state.axes[static_cast<int>(Axis::RightY)]};
-		if (!m_remote_connected) {
-			m_input_sources.LocalAxis(static_cast<int>(Axis::RightX), 128);
-			m_input_sources.LocalAxis(static_cast<int>(Axis::RightY), 128);
-			m_state.axes[static_cast<int>(Axis::RightX)] =
-			    m_input_sources.Axis(static_cast<int>(Axis::RightX));
-			m_state.axes[static_cast<int>(Axis::RightY)] =
-			    m_input_sources.Axis(static_cast<int>(Axis::RightY));
-		}
+		m_input_sources.LocalAxis(static_cast<int>(Axis::RightX), 128);
+		m_input_sources.LocalAxis(static_cast<int>(Axis::RightY), 128);
+		m_state.axes[static_cast<int>(Axis::RightX)] =
+		    m_input_sources.Axis(static_cast<int>(Axis::RightX));
+		m_state.axes[static_cast<int>(Axis::RightY)] =
+		    m_input_sources.Axis(static_cast<int>(Axis::RightY));
 		UpdateEmulatedTilt();
 	} else {
-		if (!m_remote_motion && m_motion_enabled) {
+		if (m_motion_enabled) {
 			m_state.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
 			m_state.accel       = {0.0f, 1.0f, 0.0f};
 			m_state.gyro        = {};
 		}
-		if (!m_remote_connected) {
-			m_input_sources.LocalAxis(static_cast<int>(Axis::RightX), m_emulated_stick[0]);
-			m_input_sources.LocalAxis(static_cast<int>(Axis::RightY), m_emulated_stick[1]);
-			m_state.axes[static_cast<int>(Axis::RightX)] =
-			    m_input_sources.Axis(static_cast<int>(Axis::RightX));
-			m_state.axes[static_cast<int>(Axis::RightY)] =
-			    m_input_sources.Axis(static_cast<int>(Axis::RightY));
-		}
+		m_input_sources.LocalAxis(static_cast<int>(Axis::RightX), m_emulated_stick[0]);
+		m_input_sources.LocalAxis(static_cast<int>(Axis::RightY), m_emulated_stick[1]);
+		m_state.axes[static_cast<int>(Axis::RightX)] =
+		    m_input_sources.Axis(static_cast<int>(Axis::RightX));
+		m_state.axes[static_cast<int>(Axis::RightY)] =
+		    m_input_sources.Axis(static_cast<int>(Axis::RightY));
 		AddState();
 	}
 	LOGF("Emulated gyro tilt: %s\n", m_gyro_emulation ? "enabled" : "disabled");
@@ -995,34 +924,6 @@ void GameController::ResetInputState() {
 	AddState();
 }
 
-void GameController::RemoteInput(bool connected, uint32_t buttons, const std::array<int, 6>& axes) {
-	Common::LockGuard lock(m_mutex);
-	const bool        was_remote = m_remote_connected;
-	m_remote_connected           = connected;
-	const bool now_connected     = connected || m_active_id != -1;
-	if (!m_connected && now_connected) ++m_connected_count;
-	m_connected = now_connected;
-	if (connected) {
-		m_input_sources.Remote(buttons, axes);
-	} else {
-		m_input_sources.ResetRemote();
-		if (was_remote) {
-			ResetRemoteMotion();
-			Streaming::ClearAdaptiveTriggers();
-		}
-	}
-	m_state.buttons = m_input_sources.Buttons();
-	for (size_t i = 0; i < 6; i++)
-		m_state.axes[i] = m_input_sources.Axis(i);
-	m_state.time = LibKernel::KernelGetProcessTime();
-	AddState();
-}
-
-void SetRemoteInput(bool connected, uint32_t buttons, const std::array<int, 6>& axes) {
-	Common::LockGuard lock(g_router_mutex);
-	if (g_players[0] != nullptr) g_players[0]->RemoteInput(connected, buttons, axes);
-}
-
 static void StopHostPad(SDL_Gamepad* pad) {
 	if (SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5) {
 		DualSenseEffects effect {};
@@ -1049,10 +950,6 @@ void GameController::ApplyVibration() {
 	const auto scale       = duration != 0 ? GetSettingScale(Setting::VibrationIntensity) : 0.0f;
 	const auto large_motor = Scale(m_vibration[0], scale);
 	const auto small_motor = Scale(m_vibration[1], scale);
-	if (m_player == 0) {
-		Streaming::PublishRumble(static_cast<uint16_t>(large_motor * 257U),
-		                         static_cast<uint16_t>(small_motor * 257U), duration);
-	}
 	// The DualSense haptics backend drives a single pad, so only player 1 uses it.
 	if (m_player == 0 &&
 	    DualSenseHaptics::SetVibration(m_active_id, large_motor, small_motor, duration)) {
@@ -1179,9 +1076,6 @@ bool GameController::SendTriggerEffect(const PadTriggerEffectParam& param) {
 		return true;
 	}
 
-	if (m_player == 0)
-		Streaming::PublishAdaptiveTriggers(effect.enable_bits, effect.left_trigger,
-		                                   effect.right_trigger);
 	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
 	if (pad != nullptr && SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS5) {
 		(void)SDL_SendGamepadEffect(pad, &effect, sizeof(effect));

@@ -340,9 +340,10 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/presentation/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.h"
-	"${KYTY_SOURCE_DIR}/controller_audio/*.cpp"
+	"${KYTY_SOURCE_DIR}/controller_audio/pcm.cpp"
 	"${KYTY_SOURCE_DIR}/controller_audio/*.h"
-	"${KYTY_SOURCE_DIR}/streaming/*.cpp"
+	"${KYTY_SOURCE_DIR}/streaming/metricsSource.cpp"
+	"${KYTY_SOURCE_DIR}/streaming/transport.cpp"
 	"${KYTY_SOURCE_DIR}/streaming/*.h"
 	"${KYTY_SOURCE_DIR}/kernel/*.cpp"
 	"${KYTY_SOURCE_DIR}/kernel/*.h"
@@ -926,7 +927,7 @@ set(controller_audio_producer_sources
     ${controller_audio_core_sources}
     "${KYTY_SOURCE_DIR}/streaming/controllerAudio.cpp")
 
-add_executable(audio_out_timing_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioOutTimingTests.cpp" ${controller_audio_producer_sources})
+add_executable(audio_out_timing_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioOutTimingTests.cpp" "${KYTY_SOURCE_DIR}/controller_audio/pcm.cpp")
 target_link_libraries(audio_out_timing_tests common fmt::fmt SDL3::SDL3-static)
 if(LINUX)
 	target_link_libraries(audio_out_timing_tests Threads::Threads)
@@ -1083,25 +1084,13 @@ add_executable(clear_register_decode_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/C
 target_link_libraries(clear_register_decode_tests common fmt::fmt Vulkan::Headers)
 target_include_directories(clear_register_decode_tests PRIVATE ${inc_headers})
 
-add_executable(aspect_mode_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AspectModeTests.cpp")
-target_include_directories(aspect_mode_tests PRIVATE "${KYTY_SOURCE_DIR}")
-
 if(LINUX)
 	add_executable(streaming_presentation_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/StreamingPresentationTests.cpp")
 	target_include_directories(streaming_presentation_tests PRIVATE "${KYTY_SOURCE_DIR}")
 
-	add_executable(streaming_tests EXCLUDE_FROM_ALL
-		"${KYTY_TESTS_DIR}/StreamingTests.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/protocol.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/transport.cpp" ${controller_audio_producer_sources})
-	target_include_directories(streaming_tests PRIVATE "${KYTY_SOURCE_DIR}")
-	target_link_libraries(streaming_tests PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
-
 	# AGS session socket: env selection, tolerant packets, live metrics, counter/overlay split.
 	add_executable(session_metrics_tests EXCLUDE_FROM_ALL
-		"${KYTY_TESTS_DIR}/SessionMetricsTests.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/protocol.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/transport.cpp" ${controller_audio_producer_sources})
+		"${KYTY_TESTS_DIR}/SessionMetricsTests.cpp" "${KYTY_SOURCE_DIR}/streaming/transport.cpp")
 	target_include_directories(session_metrics_tests PRIVATE "${KYTY_SOURCE_DIR}")
 	target_compile_definitions(session_metrics_tests PRIVATE
 		KYTY_ADAPTER_SOURCE="${KYTY_SOURCE_DIR}/agsAdapter/adapter.cpp")
@@ -1115,36 +1104,14 @@ if(LINUX)
         "${KYTY_TESTS_DIR}/ControllerAudioTests.cpp" ${controller_audio_core_sources})
     add_executable(controller_audio_producer_tests EXCLUDE_FROM_ALL
         "${KYTY_TESTS_DIR}/ControllerAudioProducerTests.cpp" ${controller_audio_producer_sources})
-    add_executable(controller_audio_negotiation_tests EXCLUDE_FROM_ALL
-        "${KYTY_TESTS_DIR}/ControllerAudioNegotiationTests.cpp"
-        "${KYTY_SOURCE_DIR}/streaming/protocol.cpp")
-    add_executable(controller_audio_native_routing_tests EXCLUDE_FROM_ALL
-        "${KYTY_TESTS_DIR}/ControllerAudioNativeRoutingTests.cpp"
-        "${KYTY_SOURCE_DIR}/streaming/protocol.cpp"
-        "${KYTY_SOURCE_DIR}/streaming/transport.cpp" ${controller_audio_producer_sources})
-    foreach(test controller_audio_tests controller_audio_producer_tests
-                 controller_audio_negotiation_tests controller_audio_native_routing_tests)
+    foreach(test controller_audio_tests controller_audio_producer_tests)
         target_include_directories(${test} PRIVATE ${inc_headers})
         target_link_libraries(${test} PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
     endforeach()
-    target_link_libraries(controller_audio_native_routing_tests PRIVATE common fmt::fmt SDL3::SDL3-static)
 
 	add_executable(audio_output_device_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AudioOutputDeviceTests.cpp")
 	target_include_directories(audio_output_device_tests PRIVATE "${KYTY_SOURCE_DIR}")
 	target_link_libraries(audio_output_device_tests PRIVATE SDL3::SDL3-static)
-
-	add_executable(streaming_gpu_tests EXCLUDE_FROM_ALL
-		"${KYTY_TESTS_DIR}/StreamingGpuTests.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/exporter.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/protocol.cpp"
-		"${KYTY_SOURCE_DIR}/streaming/transport.cpp"
-		${gpu_blit_shader_headers} ${controller_audio_producer_sources})
-	target_include_directories(streaming_gpu_tests PRIVATE "${KYTY_SOURCE_DIR}" "${PROJECT_BINARY_DIR}")
-	find_path(KYTY_STREAM_TEST_CUDA_INCLUDE cuda.h HINTS /opt/cuda/include)
-	if(KYTY_STREAM_TEST_CUDA_INCLUDE)
-		target_include_directories(streaming_gpu_tests PRIVATE "${KYTY_STREAM_TEST_CUDA_INCLUDE}")
-	endif()
-	target_link_libraries(streaming_gpu_tests PRIVATE Vulkan::Headers fmt::fmt nlohmann_json::nlohmann_json Threads::Threads imgui ${CMAKE_DL_LIBS})
 endif()
 
 add_executable(host_input_pulse_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputPulseTests.cpp")
@@ -1314,21 +1281,14 @@ if(BUILD_TESTING)
 	add_test(NAME host_input_pulse COMMAND $<TARGET_FILE:host_input_pulse_tests>)
 	if(LINUX)
 		add_test(NAME audio_output_device COMMAND $<TARGET_FILE:audio_output_device_tests>)
-		foreach(test controller_audio_tests controller_audio_producer_tests
-                     controller_audio_negotiation_tests controller_audio_native_routing_tests)
+		foreach(test controller_audio_tests controller_audio_producer_tests)
             add_test(NAME ${test} COMMAND $<TARGET_FILE:${test}>)
             set_tests_properties(${test} PROPERTIES TIMEOUT 30)
         endforeach()
-        add_test(NAME streaming_protocol COMMAND $<TARGET_FILE:streaming_tests>)
 		add_test(NAME streaming_presentation COMMAND $<TARGET_FILE:streaming_presentation_tests>)
-		set_tests_properties(streaming_protocol PROPERTIES TIMEOUT 30)
 		add_test(NAME session_metrics COMMAND $<TARGET_FILE:session_metrics_tests>)
 		set_tests_properties(session_metrics PROPERTIES TIMEOUT 60)
-		add_test(NAME streaming_gpu COMMAND $<TARGET_FILE:streaming_gpu_tests>)
-		set_tests_properties(streaming_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
 	endif()
-	add_test(NAME aspect_mode COMMAND $<TARGET_FILE:aspect_mode_tests>)
-	set_tests_properties(aspect_mode PROPERTIES TIMEOUT 30)
 	add_test(NAME repeat_trace COMMAND $<TARGET_FILE:repeat_trace_tests>)
 	add_test(NAME binding_path COMMAND $<TARGET_FILE:binding_path_tests>)
 	add_test(NAME cp_recorder COMMAND $<TARGET_FILE:cp_recorder_tests>)
