@@ -69,6 +69,12 @@ static void TestEnvSelection() {
 	Check(std::strcmp(SessionSocket(), "/run/ags.sock") == 0, "environment AGS name");
 	setenv("AGS_SESSION_PROTOCOL", "2", 1);
 	Check(std::strcmp(SessionSocket(), "/run/ags.sock") == 0, "environment AGS protocol 2");
+	setenv("MSS_SESSION_SOCKET", "/run/mss.sock", 1);
+	Check(SessionSocket() == nullptr, "an MSS socket is read with its own protocol, not the AGS one");
+	setenv("MSS_SESSION_PROTOCOL", "2", 1);
+	Check(std::strcmp(SessionSocket(), "/run/mss.sock") == 0, "the MSS names win over the AGS names");
+	unsetenv("MSS_SESSION_SOCKET");
+	unsetenv("MSS_SESSION_PROTOCOL");
 	unsetenv("AGS_SESSION_SOCKET");
 	unsetenv("AGS_SESSION_PROTOCOL");
 	unsetenv("KYTY_STREAM_SOCKET");

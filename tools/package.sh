@@ -17,7 +17,7 @@ build=$(realpath -e -- "$1")
 mkdir -p -- "$2"
 out=$(realpath -e -- "$2")
 
-manifest="$build/ags-extension.toml"
+manifest="$build/myextension.toml"
 [ -f "$manifest" ] || { echo "error: $manifest not found; configure the build first" >&2; exit 1; }
 field() { sed -n "s/^$1 = \"\\([^\"]*\\)\"\$/\\1/p" "$manifest" | head -n 1; }
 id=$(field id)
@@ -66,7 +66,7 @@ for key in icon logo badge; do
 		{ echo "error: asset $key ($path) is not a regular file" >&2; exit 1; }
 	[ "$(stat -c %s -- "$root/$path")" -le 2097152 ] || { echo "error: asset $path is larger than 2 MiB" >&2; exit 1; }
 done
-cmp -s -- "$manifest" "$root/ags-extension.toml" || { echo "error: installed manifest differs from the build manifest" >&2; exit 1; }
+cmp -s -- "$manifest" "$root/myextension.toml" || { echo "error: installed manifest differs from the build manifest" >&2; exit 1; }
 
 # Deterministic archive: sorted names, fixed owner, times and permission bits, GNU format (no pax time headers).
 epoch=${SOURCE_DATE_EPOCH:-0}

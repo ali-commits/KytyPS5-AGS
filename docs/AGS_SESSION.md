@@ -10,7 +10,7 @@ separate channel.
 
 ## Environment and handshake
 
-AGS passes `AGS_SESSION_SOCKET` and `AGS_SESSION_PROTOCOL` (`2` from current hosts; `1` is also accepted) on Linux. The emulator connects
+MyGS passes `MSS_SESSION_SOCKET` and `MSS_SESSION_PROTOCOL` (`2` from current hosts; `1` is also accepted) on Linux; older hosts pass `AGS_SESSION_SOCKET` and `AGS_SESSION_PROTOCOL`, which the emulator reads when the `MSS_` socket is unset. The FPS file is `MSS_SESSION_FPS_FILE`, or `AGS_SESSION_FPS_FILE` from an older host. The emulator connects
 to the same-user Unix `SOCK_SEQPACKET` socket and sends
 `{"type":"hello","version":1,"frames":false}` with no file descriptors. AGS replies
 `{"type":"accepted","version":1,"frames":false}` before subscribing. AGS may announce its

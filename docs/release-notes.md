@@ -1,3 +1,11 @@
+# KytyPS5 next version (unreleased): MyGS names
+
+This version needs a MyGS host that reads `myextension.toml`; an older AGS does not see it.
+
+- **Manifest:** `ags-extension.toml` is now `myextension.toml`, in the repository and in the package.
+- **Session:** the emulator reads `MSS_SESSION_SOCKET`, `MSS_SESSION_PROTOCOL` and `MSS_SESSION_FPS_FILE`, and falls back to the `AGS_` names from an older host.
+- **Launch:** the adapter does not pass `MYGS_` and `MSS_` environment names from a launch plan, like `AGS_` names.
+
 # KytyPS5 0.10.0 (testing): AGS protocol 2
 
 This version needs an AGS that speaks extension protocol 2; an older AGS offers it and fails to install it.

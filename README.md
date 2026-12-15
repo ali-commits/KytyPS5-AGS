@@ -501,7 +501,7 @@ upscaler replaced and why any others kept the game's pass.
 
 ## Install as an AGS extension
 
-This repository is an AGS emulator extension (`ags-extension.toml`,
+This repository is an AGS emulator extension (`myextension.toml`,
 adapter `kyty-ags-adapter`). In AGS open **Settings**, **Emulators**,
 **Add emulator**, paste `https://github.com/ali-commits/KytyPS5-AGS` and confirm. AGS installs the release
 package for the latest release and falls back to a source build when the release has none.
@@ -536,7 +536,7 @@ refuses a tag whose commit is not on the matching branch:
 | `vX.Y.Z` | `main` | full release | Stable | `X.Y.Z` |
 | `vX.Y.Z-testing.N` | `testing` | pre-release | Testing | `X.Y.Z-testing.N` |
 
-`ags-extension.toml` declares both channels in `[[channels]]`: Stable takes full releases tagged
+`myextension.toml` declares both channels in `[[channels]]`: Stable takes full releases tagged
 `vX.Y.Z`, Testing takes pre-releases tagged `vX.Y.Z-testing.N`, and AGS shows exactly these two. AGS
 reads the channels from the manifest at the newest release tag. A testing version therefore shows in
 AGS's Testing channel, and its version `X.Y.Z-testing.N` differs from the later stable `X.Y.Z`, so AGS sees them as
@@ -546,8 +546,8 @@ To cut a stable release from `main`:
 
 1. Bump `project(... VERSION x.y.z)` in `CMakeLists.txt` (numbers only).
 2. Configure, then copy the rendered manifest to the repository root and commit it:
-   `cp _Build/linux/ags-extension.toml ags-extension.toml`. `ctest --test-dir _Build/linux -R ags_manifest`
-   fails while the committed copy differs from the stable manifest rendered from `ags-extension.toml.in`.
+   `cp _Build/linux/myextension.toml myextension.toml`. `ctest --test-dir _Build/linux -R ags_manifest`
+   fails while the committed copy differs from the stable manifest rendered from `myextension.toml.in`.
    The template is rendered by `configure_file`; the only variables in it are `PROJECT_VERSION` and
    `AGS_VERSION_SUFFIX`, and it must not contain other `${...}` or `@VAR@` text.
 3. Push `main`, tag the commit on `main` `vx.y.z` (the tag must equal `v` plus the project version) and
@@ -557,13 +557,13 @@ To cut a stable release from `main`:
 To cut a testing release from `testing`:
 
 1. Bump the project version on `testing` to the version the testing build leads up to, and commit the
-   rendered stable manifest as above (the committed `ags-extension.toml` never carries the suffix).
+   rendered stable manifest as above (the committed `myextension.toml` never carries the suffix).
 2. Push `testing`, tag the commit on `testing` `vx.y.z-testing.n` and push the tag. The workflow
    configures with `-DAGS_VERSION_SUFFIX=-testing.n`, so the packaged manifest and the adapter's `hello`
    both report `x.y.z-testing.n`, uploads `kytyps5-ags-x.y.z-testing.n-linux-<arch>.tar.zst` and its
    `.sha256`, and publishes the GitHub release as a pre-release.
 
-The workflow refuses a tag whose committed `ags-extension.toml` declares no `[[channels]]`, or none
+The workflow refuses a tag whose committed `myextension.toml` declares no `[[channels]]`, or none
 that takes the tag (with its pre-release flag). `testing` must therefore carry `main`'s `[[channels]]`
 (merge `main` into `testing`) before a testing tag is cut.
 

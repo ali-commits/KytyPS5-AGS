@@ -3462,18 +3462,18 @@ if(KYTY_BUILD_LAUNCHER)
 		add_subdirectory("${KYTY_SOURCE_DIR}/agsAdapter" "${CMAKE_CURRENT_BINARY_DIR}/agsAdapter")
 
 		# AGS extension package: the manifest (rendered with PROJECT_VERSION and AGS_VERSION_SUFFIX), its
-		# assets, the licenses and libFont's fallback fonts. AGS reads ags-extension.toml from the repository
+		# assets, the licenses and libFont's fallback fonts. AGS reads myextension.toml from the repository
 		# at the tagged commit, so a rendered stable copy (no suffix) is committed at the root; the
 		# ags_manifest test compares it with the suffix-free render and fails when it is stale.
-		configure_file("${CMAKE_CURRENT_SOURCE_DIR}/ags-extension.toml.in"
-			"${CMAKE_CURRENT_BINARY_DIR}/ags-extension.toml")
+		configure_file("${CMAKE_CURRENT_SOURCE_DIR}/myextension.toml.in"
+			"${CMAKE_CURRENT_BINARY_DIR}/myextension.toml")
 		function(kyty_render_stable_ags_manifest)
 			set(AGS_VERSION_SUFFIX "")
-			configure_file("${CMAKE_CURRENT_SOURCE_DIR}/ags-extension.toml.in"
-				"${CMAKE_CURRENT_BINARY_DIR}/ags-extension.stable.toml")
+			configure_file("${CMAKE_CURRENT_SOURCE_DIR}/myextension.toml.in"
+				"${CMAKE_CURRENT_BINARY_DIR}/myextension.stable.toml")
 		endfunction()
 		kyty_render_stable_ags_manifest()
-		install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ags-extension.toml" DESTINATION .)
+		install(FILES "${CMAKE_CURRENT_BINARY_DIR}/myextension.toml" DESTINATION .)
 		install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/ags" DESTINATION assets)
 		install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION .)
 		install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/LICENSES" DESTINATION .)
@@ -3485,7 +3485,7 @@ if(KYTY_BUILD_LAUNCHER)
 		endif()
 		if(BUILD_TESTING)
 			add_test(NAME ags_manifest COMMAND ${CMAKE_COMMAND} -E compare_files
-				"${CMAKE_CURRENT_SOURCE_DIR}/ags-extension.toml" "${CMAKE_CURRENT_BINARY_DIR}/ags-extension.stable.toml")
+				"${CMAKE_CURRENT_SOURCE_DIR}/myextension.toml" "${CMAKE_CURRENT_BINARY_DIR}/myextension.stable.toml")
 		endif()
 	endif()
 endif()

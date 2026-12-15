@@ -246,7 +246,7 @@ struct Fixture {
 };
 
 void TestManifest() {
-	QFile file(QDir(KYTY_TEST_SOURCE_ROOT).filePath("ags-extension.toml"));
+	QFile file(QDir(KYTY_TEST_SOURCE_ROOT).filePath("myextension.toml"));
 	EXPECT(file.open(QIODevice::ReadOnly | QIODevice::Text));
 	const auto lines = QString::fromUtf8(file.readAll()).split('\n');
 	EXPECT(lines.contains("protocol = 2"));
@@ -381,7 +381,7 @@ void ExpectPageRules(const QJsonObject& page, bool game_page) {
 	QSet<QString> ids;
 	const auto    expect_id = [&ids](const QJsonValue& v) {
         const auto id = v.toString();
-        EXPECT(v.isString() && id_pattern.match(id).hasMatch() && !id.startsWith("ags.") &&
+        EXPECT(v.isString() && id_pattern.match(id).hasMatch() && !id.startsWith("ags.") && !id.startsWith("mygs.") &&
 		          !ids.contains(id));
         ids.insert(id);
 	};
@@ -1408,7 +1408,7 @@ void TestUnits(const Fixture& f) {
 
 	// M7: names AGS reserves.
 	for (const auto* name:
-	     {"AGS_X", "AGS_SESSION_RUNTIME", "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET",
+	     {"AGS_X", "AGS_SESSION_RUNTIME", "MYGS_JOB_ID", "MSS_SESSION_RUNTIME", "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET",
 	      "XDG_RUNTIME_DIR", "GAMESCOPE_EIS_SOCKET", "PULSE_SERVER", "PULSE_SINK",
 	      "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR"}) {
 		EXPECT(AdapterLaunch::IsReservedEnvName(name));

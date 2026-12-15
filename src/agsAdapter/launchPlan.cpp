@@ -131,7 +131,8 @@ bool IsReservedEnvName(const QString& name) {
 	                                     QStringLiteral("PULSE_SINK"),
 	                                     QStringLiteral("PIPEWIRE_REMOTE"),
 	                                     QStringLiteral("PIPEWIRE_RUNTIME_DIR")};
-	return name.startsWith(QLatin1String("AGS_")) || reserved.contains(name);
+	return name.startsWith(QLatin1String("AGS_")) || name.startsWith(QLatin1String("MYGS_")) ||
+	       name.startsWith(QLatin1String("MSS_")) || reserved.contains(name);
 }
 
 QString CutUtf8(const QString& text, int max_bytes) {

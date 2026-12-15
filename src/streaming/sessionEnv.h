@@ -26,12 +26,17 @@ struct SessionSocketChoice {
 
 // The one environment lookup for every read site. Logs a protocol mismatch once.
 [[nodiscard]] inline SessionSocketChoice SessionSocketFromEnvironment() noexcept {
-	const auto choice =
-	    SelectSessionSocket(std::getenv("AGS_SESSION_SOCKET"), std::getenv("AGS_SESSION_PROTOCOL"));
+	// MyGS hosts set the MSS_ names; older hosts only the AGS_ ones. Each pair is read whole.
+	const char* mss    = std::getenv("MSS_SESSION_SOCKET");
+	const bool  is_mss = mss != nullptr && *mss != '\0';
+	const auto  choice = is_mss ? SelectSessionSocket(mss, std::getenv("MSS_SESSION_PROTOCOL"))
+	                            : SelectSessionSocket(std::getenv("AGS_SESSION_SOCKET"),
+	                                                  std::getenv("AGS_SESSION_PROTOCOL"));
 	if (choice.source == SessionSocketSource::ProtocolMismatch) {
 		static std::atomic_flag logged = ATOMIC_FLAG_INIT;
 		if (!logged.test_and_set(std::memory_order_relaxed))
-			std::fprintf(stderr, "AGS session socket ignored: expected AGS_SESSION_PROTOCOL=1 or 2\n");
+			std::fprintf(stderr, "Session socket ignored: expected %s_SESSION_PROTOCOL=1 or 2\n",
+			             is_mss ? "MSS" : "AGS");
 	}
 	return choice;
 }
