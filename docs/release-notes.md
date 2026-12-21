@@ -1,4 +1,4 @@
-# KytyPS5 0.10.0: the MyGS extension
+# KytyPS5 0.11.0: the MyGS extension
 
 This version needs a current MyGS host, one that reads `myextension.toml` and speaks extension protocol 2. An older AGS cannot install it.
 
